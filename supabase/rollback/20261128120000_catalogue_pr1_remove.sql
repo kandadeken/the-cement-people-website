@@ -265,9 +265,6 @@ begin
 end;
 $$;
 
--- One-row answer to "is the website showing the latest catalogue?"
--- The website is up to date when the last successful build STARTED after the
-
 create view public.site_price_status
 with (security_invoker = true)
 as
@@ -286,9 +283,6 @@ select
   (select count(*) from public.site_publish_requests where status = 'failed')  as failed_requests,
   coalesce((select last_change_at from public.site_catalogue_state)
            > (select claimed_at from last_ok), true)                           as website_out_of_date;
-
--- What the public website may read: published products only, and no price
--- where price_visible is off. This view deliberately runs with the owner's
 
 create function public.save_product(
   p_site_id       text,

@@ -2382,7 +2382,7 @@ $("#wBackYes").addEventListener("click",async()=>{
 // ---- The emergency notice (owner) ----
 function renderNotice(){
   const n=WEB.notice||{};
-  $("#nState").textContent=n.showing?`Showing: “${n.message}”${n.ends_at?` until ${noteTime(n.ends_at)}`:""}. The website starts showing notices with the next update.`
+  $("#nState").textContent=n.showing?`Saved and switched on: “${n.message}”${n.ends_at?` until ${noteTime(n.ends_at)}`:""}. Customers will see it once the website reads notices (next update).`
     :n.is_on&&n.ends_at?`Ended ${noteTime(n.ends_at)}: “${n.message}”.`:"No notice is on.";
   show("#nEdit",isOwner());if(!isOwner())return;
   $("#nText").value=n.message||"";$("#nEnds").value="";$("#nErr").textContent="";nCount();
@@ -2396,7 +2396,7 @@ async function saveNotice(on,btn){
   if(endsIso&&new Date(endsIso)<=new Date()){$("#nErr").textContent="The end time must be in the future.";return;}
   const key=JSON.stringify(["notice",on,on?msg:null,endsIso]);busy(btn,true,"Saving…");
   try{WEB=Object.assign(WEB,await api.setNotice({p_on:on,p_message:on?msg:null,p_ends_at:endsIso,p_request_id:reqFor(key)}));doneReq(key);
-    renderNotice();$("#nMsg2").textContent=on?"Notice saved.":"Notice switched off.";}
+    renderNotice();$("#nMsg2").textContent=on?"Notice saved. It is not on the website yet (next update).":"Notice switched off.";}
   catch(err){catFailed(err,"#nErr");}finally{busy(btn,false);}}
 $("#nOn").addEventListener("click",()=>saveNotice(true,$("#nOn")));
 $("#nOff").addEventListener("click",()=>saveNotice(false,$("#nOff")));
@@ -2418,7 +2418,7 @@ $("#bkSave").addEventListener("click",async()=>{
   if(!ev){$("#bkErr").textContent="Describe the evidence: where the copy is, what was checked.";return;}
   const at=new Date(when).toISOString(),key=JSON.stringify(["backup",k,ok,at,ev]);busy(btn,true,"Saving…");
   try{WEB=Object.assign(WEB,await api.recordBackup({p_kind:k,p_passed:ok,p_happened_at:at,p_evidence:ev,p_request_id:reqFor(key)}));doneReq(key);
-    $("#bkEv").value="";$("#bkWhen").value="";renderBackups();$("#bkMsg").textContent=`${BK[k]}: recorded.`;}
+    $("#bkEv").value="";$("#bkWhen").value="";renderBackups();$("#bkMsg").textContent=`${BK[k]}: recorded (a record only: it does not make or check a backup).`;}
   catch(err){catFailed(err,"#bkErr");}finally{busy(btn,false);}
 });
 
@@ -2429,8 +2429,8 @@ async function showWebAlerts(){
   const rows=[];
   if(+w.draft_count)rows.push(`<a class="dk-hrow" href="#/website"><b>${w.draft_count} catalogue ${+w.draft_count===1?"change":"changes"} not yet published</b><small>Review and publish</small></a>`);
   if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>Publishing to the website arrives in the next update</small></a>`);
-  if(w.notice&&w.notice.showing)rows.push(`<a class="dk-hrow" href="#/website"><b>A notice is on</b><small>“${esc(w.notice.message)}”</small></a>`);
-  (w.backup_warnings||[]).forEach(t=>rows.push(`<a class="dk-hrow warn" href="#/website"><b>${esc(t)}</b><small>Backups</small></a>`));
+  if(w.notice&&w.notice.showing)rows.push(`<a class="dk-hrow" href="#/website"><b>A notice is switched on</b><small>“${esc(w.notice.message)}” · not on the website until the next update</small></a>`);
+  (w.backup_warnings||[]).forEach(t=>rows.push(`<a class="dk-hrow warn" href="#/website"><b>${esc(t)}</b><small>Backup records</small></a>`));
   $("#hWebRows").innerHTML=rows.join("");show("#hWeb",rows.length>0);
 }
 

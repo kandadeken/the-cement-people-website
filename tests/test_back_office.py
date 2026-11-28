@@ -3720,8 +3720,11 @@ def test_k08_notice_and_backups(browser):
     page.fill("#nText", "No deliveries today: roads closed")
     assert page.text_content("#nCount") == "33 of 140"
     page.click("#nOn")
-    page.wait_for_function("document.querySelector('#nMsg2').textContent === 'Notice saved.'")
-    assert "Showing: “No deliveries today: roads closed”" in page.text_content("#nState")
+    page.wait_for_function("document.querySelector('#nMsg2').textContent.startsWith('Notice saved. It is not on the website yet')")
+    assert "Saved and switched on: “No deliveries today: roads closed”" in page.text_content("#nState")
+    # Plain on the screen: the notice is not public yet; records are not backups.
+    assert "Saving it here does not show it to customers today" in page.text_content("#webV")
+    assert "These are records, not backups" in page.text_content("#webV")
     assert page.is_visible("#nOff")
     page.click("#nOff")
     page.wait_for_function("document.querySelector('#nMsg2').textContent === 'Notice switched off.'")
@@ -3733,7 +3736,7 @@ def test_k08_notice_and_backups(browser):
     assert "Describe the evidence" in page.text_content("#bkErr")
     page.fill("#bkEv", "Weekly copy tcp-2026-11-28.dump, on the owner's laptop")
     page.click("#bkSave")
-    page.wait_for_function("document.querySelector('#bkMsg').textContent === 'Backup made: recorded.'")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup made: recorded (a record only')")
     st = page.text_content("#bkStates")
     assert "Passed" in st and "tcp-2026-11-28.dump" in st and "No backup has been recorded yet" not in st
     page.select_option("#bkKind", "verified")
@@ -3741,7 +3744,7 @@ def test_k08_notice_and_backups(browser):
     page.fill("#bkWhen", "2026-11-28T09:00")
     page.fill("#bkEv", "Payments row count differed")
     page.click("#bkSave")
-    page.wait_for_function("document.querySelector('#bkMsg').textContent === 'Backup verified: recorded.'")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup verified: recorded')")
     assert "The last backup check failed" in page.text_content("#bkStates")
     assert not errors
 
