@@ -8,7 +8,12 @@
 -- are changed in the admin system, not here.
 -- =============================================================================
 
-insert into public.products (site_id, name, category, unit, current_price, published, price_visible) values
+-- The live catalogue may only be written by a release's confirmation step
+-- (see the catalogue migration of 28 November 2026); loading the starting
+-- price list is the one other time it is written, so it says so here.
+select set_config('tcp.catalogue_confirm', 'on', false);
+
+insert into public.products (site_id, name, category, unit, current_price, listed, price_visible) values
   ('c1', 'Supacem 32.5R', 'Cement', '50 kg bag', 75.00, true, true),
   ('c2', 'Supacem 42.5R', 'Cement', '50 kg bag', 98.00, true, true),
   ('c3', 'Dzata 42.5R', 'Cement', '50 kg bag', 110.00, true, true),
@@ -26,3 +31,24 @@ insert into public.products (site_id, name, category, unit, current_price, publi
   ('j5', 'Iron rod 10 mm', 'Iron Rods (Per Ton)', 'ton', 6800.00, true, true),
   ('j6', 'Iron rod 8 mm', 'Iron Rods (Per Ton)', 'ton', 6800.00, true, true),
   ('i8', 'Binding wire', 'Binding Wire', 'roll', 60.00, true, true);
+
+-- The website's order, photos and size tags (as in products.json).
+update public.products p
+   set sort_order = v.sort_order, image_path = v.image_path,
+       image_alt = v.image_alt, size_label = v.size_label
+  from (values
+    ('c1', 10, '/images/products/supacem-32-5.webp', 'Supacem Supa Fast 32.5R bag, green and kraft brown', null),
+    ('c2', 20, '/images/products/supacem-42-5.webp', 'Supacem Supa Power 42.5R bag, kraft brown with black panel', null),
+    ('c3', 30, '/images/products/dzata-42-5.webp', 'Dzata 42.5R bag, kraft brown with black and white lion panel', null),
+    ('c4', 40, '/images/products/ghacem-waterproof-42-5.webp', 'Ghacem Super Strong Waterproof 42.5N bag, black and yellow panel with blue waves', null),
+    ('i1', 10, null, null, '16 mm'), ('i2', 20, null, null, '14 mm'), ('i3', 30, null, null, '12 mm'),
+    ('i4', 40, null, null, '11.5 mm'), ('i5', 50, null, null, '10 mm'), ('i6', 60, null, null, '8 mm'),
+    ('j1', 10, null, null, '16 mm'), ('j2', 20, null, null, '14 mm'), ('j3', 30, null, null, '12 mm'),
+    ('j4', 40, null, null, '11.5 mm'), ('j5', 50, null, null, '10 mm'), ('j6', 60, null, null, '8 mm'),
+    ('i8', 10, '/images/products/binding-wire.webp', 'Coil of black annealed binding wire', null)
+  ) as v(site_id, sort_order, image_path, image_alt, size_label)
+ where p.site_id = v.site_id;
+select set_config('tcp.catalogue_confirm', '', false);
+
+-- Release 1: the starting catalogue, which is what the website shows.
+select tcp_private.adopt_catalogue_baseline();

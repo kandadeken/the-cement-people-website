@@ -67,6 +67,39 @@ $$;
 
 grant execute on all functions in schema tcp_test to anon, authenticated, service_role;
 
+-- Change a product's live values, as a confirmed release would (tests only:
+-- the real confirmation step arrives in catalogue pull request 2). Runs
+-- with full rights but keeps the caller as the audit log's actor.
+create function tcp_test.set_live_product(p_site_id text, p_name text, p_category text, p_unit text, p_price numeric)
+returns void
+language plpgsql security definer
+as $$
+begin
+  perform set_config('tcp.catalogue_confirm', 'on', true);
+  update public.products set name = p_name, category = p_category, unit = p_unit, current_price = p_price
+   where site_id = p_site_id;
+  perform set_config('tcp.catalogue_confirm', '', true);
+end;
+$$;
+
+-- Add a live product (tests only), making its category if needed.
+create function tcp_test.put_product(p_site_id text, p_name text, p_category text, p_unit text,
+                                     p_price numeric, p_listed boolean default true,
+                                     p_price_visible boolean default true)
+returns void
+language plpgsql security definer
+as $$
+begin
+  perform set_config('tcp.catalogue_confirm', 'on', true);
+  insert into public.categories (name, sort_order) values (p_category, 800) on conflict (name) do nothing;
+  insert into public.products (site_id, name, category, unit, current_price, listed, price_visible)
+  values (p_site_id, p_name, p_category, p_unit, p_price, p_listed, p_price_visible);
+  perform set_config('tcp.catalogue_confirm', '', true);
+end;
+$$;
+
+grant execute on all functions in schema tcp_test to anon, authenticated, service_role;
+
 insert into auth.users (id, email) values
   ('11111111-1111-1111-1111-111111111111', 'owner@test.local'),
   ('22222222-2222-2222-2222-222222222222', 'sales@test.local'),

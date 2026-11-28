@@ -114,7 +114,7 @@ Supabase gives two kinds of key:
 | Key | Safe in website code? | Used for |
 | --- | --- | --- |
 | `anon` (public) key | Yes | The website reading `public_catalogue`; staff signing in |
-| `service_role` key | **Never** | The Edge Function that sends price changes to Cloudflare |
+| `service_role` key | **Never** | The Edge Function that publishes releases (catalogue pull request 2) |
 
 The `service_role` key skips every permission rule. It lives only in Supabase's
 own secret settings for the Edge Function, never in GitHub, never in the
@@ -165,8 +165,8 @@ reviewed in a pull request, then `supabase db push`.
 ### Check (both routes)
 
 - `select count(*) from public.public_catalogue` returns 17.
-- `select * from public.site_price_status` shows the website as out of date
-  (nothing published from the database yet). That is expected.
+- `select release_no from public.catalogue_releases` returns 1: the starting
+  catalogue, which is what the website shows (`public.site_live`).
 
 ## 4. Make Daniel the owner
 
@@ -188,27 +188,21 @@ sales first: part payments, a correction, a refund, a cancellation, a merge, a
 price change. Then those test records are cleared by recreating the project
 from step 3 (records can't be deleted, by design), and real use begins.
 
-## 6. Prices to the website (Cloudflare)
+## 6. Prices to the website
 
-When TCP moves to Cloudflare:
+Designed in "TCP Catalogue and Publishing Design (v1.3)". Catalogue pull
+request 1 (28 Nov 2026) keeps products, categories, drafts and numbered
+releases in the database; a published release waits, queued, and changes
+nothing a customer or an invoice sees. Pull request 2 adds the publishing
+step: a scheduled Edge Function starts the GitHub build of one named release
+with a fine-grained GitHub token (Actions write only, stored as an Edge
+Function secret), the build reads exactly that release, and the database
+confirms it from the live site's `release.json` before any live price
+changes. Its set-up steps will be written here with pull request 2.
 
-1. In Cloudflare Pages, create a **deploy hook** (a private web address that
-   starts a rebuild). Store it as a Supabase secret, never in GitHub.
-2. Deploy a small Supabase Edge Function that runs every minute (Supabase
-   scheduled function):
-   - `claim_site_publish()` takes the waiting request, if any
-   - calls the Cloudflare deploy hook
-   - `finish_site_publish(id, ok, error)` reports back
-3. The website build reads `public_catalogue` with the anon key.
-4. `site_price_status` shows whether the website has the latest prices; the
-   admin screen will show a warning when `website_out_of_date` is true.
-
-Safeguards already built in: one waiting request and one build at a time
-(repeated changes don't pile up); a change made during a build queues another
-build, so it is never lost; any public change counts (name, unit, price,
-published, price visible); a build that never reports back is retried after
-15 minutes; up to 5 retries with the error kept; and the "out of date" flag
-compares the last change with the moment the last successful build started.
+Removing pull request 1, should it ever be needed before any release has
+gone live: run `supabase/rollback/20261128120000_catalogue_pr1_remove.sql`
+in the SQL editor (test 30 checks it puts everything back).
 
 ## 7. Overdue reminders
 

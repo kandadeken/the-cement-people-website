@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Mutation checks for Phase 2.3 (credit notes), specification v1.4, section 6.
+# Mutation checks: Phase 2.3 (credit notes, specification v1.4, section 6),
+# then catalogue pull request 1 (Catalogue and Publishing Design v1.3).
 #
 # What it does
 #   For each rule below, makes a copy of supabase/ with that ONE rule taken
@@ -9,8 +10,12 @@
 #   with a rule removed, the tests do not really check that rule, and this
 #   script says so and exits with an error.
 #
-#   The rules: the per-line quantity cap, the per-line value cap, the
+#   Credit notes: the per-line quantity cap, the per-line value cap, the
 #   invoice cap, the invoice lock, the switch row lock and the backdate rule.
+#   Catalogue (tests 28 and 29): the live-values guard, superseding a
+#   waiting release, the publish request state rules, the permanent records,
+#   the immutable releases, owner-only drafting, the reason for a price,
+#   all-or-nothing bulk changes, request-id reuse, and the notice end time.
 #
 # How to run it (from the top folder of the repository)
 #   bash supabase/mutation-checks.sh
@@ -62,5 +67,45 @@ PY
   fi
   rm -rf "$COPY"
 done
+# ------------------------------------------------------------- catalogue
+# Each: a name, the text that starts the part of the migration to change,
+# the text that ends it, the exact text to find there, what to put instead.
+CAT="migrations/20261128120000_catalogue_pr1.sql"
+cat_mutations=(
+  "live-values guard|create function tcp_private.guard_live_catalogue()|create trigger products_live_guard|if coalesce(current_setting('tcp.catalogue_confirm', true), '') <> 'on' then|if false then"
+  "superseding a waiting release|create function tcp_private.make_release(|create function public.publish_release(|   where status = 'queued';|   where false;"
+  "request state rules|create function tcp_private.guard_publish_request()|create trigger site_publish_requests_guard|  if new.status <> old.status and not (|  if false and not ("
+  "permanent records|create function tcp_private.guard_append_only()|create trigger catalogue_draft_edits_append_only|  raise exception '% is a permanent record: it can never be changed or deleted', tg_table_name;|  return case when tg_op = 'DELETE' then old else new end;"
+  "immutable releases|create function tcp_private.guard_release()|create trigger catalogue_releases_immutable|  raise exception 'A release can never be changed or deleted';|  return case when tg_op = 'DELETE' then old else new end;"
+  "owner-only drafting|create function public.draft_product_change(|create function public.discard_product_drafts(|perform tcp_private.require_role('owner');|perform tcp_private.require_role('owner', 'sales', 'finance');"
+  "reason for a price|create function public.draft_product_change(|create function public.discard_product_drafts(|if p_field = 'price' and (p_reason is null|if false and (p_reason is null"
+  "all-or-nothing bulk|create function public.draft_bulk_price_change(|create function public.draft_category_change(|    if newp <= 0 then|    if false then"
+  "request-id reuse|create function public.draft_product_change(|create function public.discard_product_drafts(|    if prior.request_fingerprint <> fp then|    if false then"
+  "notice end time|create function public.public_site_notice()|create function public.record_backup_event(|(n.ends_at is null or n.ends_at > now())|true"
+)
+for m in "${cat_mutations[@]}"; do
+  IFS='|' read -r name from upto find put <<<"$m"
+  COPY="$(mktemp -d)"
+  cp -r "$HERE" "$COPY/supabase"
+  python3 - "$COPY/supabase/$CAT" "$name" "$from" "$upto" "$find" "$put" <<'PY'
+import sys
+path, name, start_text, end_text, find, put = sys.argv[1:]
+s = open(path).read()
+start = s.index(start_text)
+end = s.index(end_text, start)
+body = s[start:end]
+if body.count(find) != 1:
+    sys.exit(f"mutation '{name}': text found {body.count(find)} times, expected once")
+open(path, "w").write(s[:start] + body.replace(find, put) + s[end:])
+PY
+  if bash "$COPY/supabase/run-tests.sh" 28_catalogue.sql 29_catalogue_races.sh >"$COPY/out" 2>&1; then
+    echo "NOT CAUGHT  $name: the tests still pass with this rule removed"
+    bad=$((bad + 1))
+  else
+    echo "caught      $name: $(grep -m1 -o 'TEST FAILED.\{0,110\}' "$COPY/out" || echo 'a test failed')"
+  fi
+  rm -rf "$COPY"
+done
+
 echo
 [ "$bad" -eq 0 ] && echo "Every mutation was caught." || { echo "$bad mutation(s) not caught."; exit 1; }

@@ -23,6 +23,8 @@
      8b. Payments and receipts (phase 2: record, receipts, corrections,
                                refunds)
      8c. Payments tab, cancelling invoices (phase 2.1)
+     8d. Credit notes (phase 2.3)
+     8e. Catalogue and Website (catalogue pull request 1)
      9. Screens and the address (Home, Invoices, one invoice, New invoice)
     10. Start
    =========================================================================== */
@@ -146,6 +148,22 @@ function supabaseApi(){
     setCreditSwitch:a=>sb.rpc("set_credit_notes_switch",a).then(out),
     // Was this credit note issued? The credit note, or null.
     creditByRequest:req=>sb.from("credit_notes").select("id,credit_note_no,invoice_id,amount").eq("request_id",req).maybeSingle().then(out),
+    // Catalogue pull request 1. Every change is a draft; each change call
+    // carries a request id, made once and kept for every retry, so a
+    // dropped answer never makes a second edit or a second release.
+    catState:()=>sb.rpc("catalogue_state").then(out),
+    draftProduct:a=>sb.rpc("draft_product_change",a).then(out),
+    discardDrafts:a=>sb.rpc("discard_product_drafts",a).then(out),
+    bulkPrices:a=>sb.rpc("draft_bulk_price_change",a).then(out),
+    draftCategory:a=>sb.rpc("draft_category_change",a).then(out),
+    history:a=>sb.rpc("product_history",a).then(out),
+    preview:()=>sb.rpc("preview_release").then(out),
+    publish:a=>sb.rpc("publish_release",a).then(out),
+    bringBack:a=>sb.rpc("bring_back_release",a).then(out),
+    releases:a=>sb.rpc("release_list",a).then(out),
+    setNotice:a=>sb.rpc("set_site_notice",a).then(out),
+    recordBackup:a=>sb.rpc("record_backup_event",a).then(out),
+    webStatus:()=>sb.rpc("website_status").then(out),
     // A page of the Invoices list (invoice_list). Order: newest first, then
     // the id, so two invoices started at the same moment always keep the same
     // order and paging never skips or repeats one. terms: see searchTerms().
@@ -2106,11 +2124,321 @@ async function makeCreditPdf(p){
   return pdf;
 }
 
+// ---- 8e. Catalogue and Website (catalogue pull request 1) ----------------------
+// "TCP Catalogue and Publishing Design (v1.3)". Catalogue: what TCP sells.
+// Website: when and how the public sees it. Every change here is a DRAFT:
+// invoices and thecementpeople.com keep the live values until a release is
+// confirmed live on the website, and that step arrives in pull request 2.
+// So nothing on these screens can change a price a customer or an invoice
+// sees. Everyone can look; only the owner changes anything (design
+// decision 4); the database enforces both.
+let CAT=null,CPROD=null,CCAT=null,WEB=null,BACK=null;
+// Request ids for changes not yet confirmed saved, keyed by the change
+// itself: a retry of the same change reuses its id (the database then
+// answers "already done"); a different change gets a new one.
+const PEND={};
+const reqFor=key=>PEND[key]||(PEND[key]=newId());
+const doneReq=key=>{delete PEND[key];};
+const AV={available:"Available",on_request:"On request",unavailable:"Unavailable"};
+const FIELD={price:"Price",name:"Name",unit:"Unit",category:"Category",listed:"Listed",availability:"Availability",
+  show_price:"Price shown",description:"Description",sort_order:"Display order",image_alt:"Photo description",
+  size_label:"Size tag",size:"Size tag",note:"Note",image:"Photo",banner:"Tab photo"};
+// A value as words, for the history and the list of changes.
+function valText(field,v){
+  if(v==null||v==="")return"(none)";
+  if(field==="price")return money(toP(v));
+  if(field==="availability")return AV[v]||v;
+  if(field==="listed")return v?"Listed":"Not listed";
+  if(field==="show_price")return v?"Shown":"Hidden";
+  if(typeof v==="boolean")return v?"Yes":"No";
+  if(typeof v==="object")return"(changed)";
+  return String(v);}
+// Saving went wrong: access, sign-in, connection, or the database's reason.
+function catFailed(err,where){const k=kind(err);
+  if(k==="revoked")return revoke("Your access has ended. Ask the owner if this is a mistake.");
+  if(k==="expired")return expire();
+  $(where).textContent=k==="offline"?"Not saved: no connection. Try again when you have signal (it is never saved twice).":"Not saved: "+String(err&&err.message||err);}
+const eff=(p,f)=>p.drafts&&Object.prototype.hasOwnProperty.call(p.drafts,f)?p.drafts[f]:p[f];
+
+async function showCatalogue(){
+  view("#catV","catalogue");["#catMsg"].forEach(e=>$(e).textContent="");
+  show("#catOwner",isOwner());
+  try{CAT=await api.catState();}catch(err){return readFailed(err,"#catMsg");}
+  const n=+CAT.draft_count;
+  $("#catInfo").textContent=n?`${n} ${n===1?"change":"changes"} saved as drafts, not yet published. Invoices and the website use the live prices.`
+                             :"Every product as invoices and the website use it now. Tap a product to see its history"+(isOwner()?" or draft a change.":".");
+  show("#catToWeb",isOwner()&&n>0);
+  renderCatalogue();
+  if(CPROD){const p=CAT.products.find(x=>x.id===CPROD);if(p)openProduct(p.id,true);}
+}
+function renderCatalogue(){
+  const byCat=CAT.categories.map(c=>({c,items:CAT.products.filter(p=>p.category===c.name)}));
+  $("#catRows").innerHTML=byCat.map(({c,items})=>{
+    const cd=c.drafts||{},note=Object.prototype.hasOwnProperty.call(cd,"note")?cd.note:c.note,listed=Object.prototype.hasOwnProperty.call(cd,"listed")?cd.listed:c.listed;
+    const ctags=[!listed?`<i class="dk-tag off">Not listed</i>`:"",Object.keys(cd).length?`<i class="dk-tag draft">Draft</i>`:""].join("");
+    return`<div class="dk-card dk-cat"><div class="dk-cat-head"><h3>${esc(c.name)}${ctags}</h3>${isOwner()?`<button type="button" class="dk-link" data-ecat="${c.id}">Edit</button>`:""}</div>
+      ${note?`<p class="dk-help">${esc(note)}</p>`:""}
+      ${items.map(p=>{const d=p.drafts||{},has=Object.keys(d).length>0,av=eff(p,"availability");
+        const tags=[av!=="available"?`<i class="dk-tag ${av==="unavailable"?"off":""}">${AV[av]}</i>`:"",
+          !eff(p,"listed")?`<i class="dk-tag off">Not listed</i>`:"",!eff(p,"show_price")?`<i class="dk-tag">Price hidden</i>`:"",
+          has?`<i class="dk-tag draft">Draft</i>`:""].join("");
+        const price=d.price!=null?`<s>${money(toP(p.price))}</s> <b class="dk-draftp">${money(toP(d.price))}</b>`:`<b>${money(toP(p.price))}</b>`;
+        return`<button type="button" class="dk-prod" data-pid="${p.id}"><span><b>${esc(eff(p,"name"))}</b>${tags}<small>${esc(eff(p,"unit"))}</small></span><span class="dk-pp">${price}</span></button>`;}).join("")}
+    </div>`;}).join("");
+}
+$("#catRows").addEventListener("click",e=>{const b=e.target.closest("[data-pid]");if(b)return openProduct(+b.dataset.pid);
+  const c=e.target.closest("[data-ecat]");if(c)openCategory(+c.dataset.ecat);});
+
+// One product: the form shows the draft value where there is one.
+async function openProduct(id,keep){
+  const p=CAT&&CAT.products.find(x=>x.id===id);if(!p)return;
+  CPROD=id;show("#catBox",false);show("#bulkBox",false);show("#prodBox",true);
+  $("#pTitle").textContent=eff(p,"name");
+  const live=`Live: ${money(toP(p.price))} per ${p.unit} · ${AV[p.availability]} · ${p.listed?"listed":"not listed"}${p.show_price?"":" · price hidden"}`;
+  const nd=Object.keys(p.drafts||{}).length;
+  $("#pLive").textContent=live+(nd?` · ${nd} ${nd===1?"change":"changes"} in draft`:"");
+  if(!keep){["#pErr","#pMsg"].forEach(e=>$(e).textContent="");
+    $("#pPrice").value=(+eff(p,"price")).toFixed(2);$("#pWhy").value="";$("#pAvail").value=eff(p,"availability");
+    $("#pName").value=eff(p,"name");$("#pUnit").value=eff(p,"unit");$("#pSize").value=eff(p,"size_label")||"";
+    $("#pOrder").value=eff(p,"sort_order");$("#pDesc").value=eff(p,"description")||"";$("#pAlt").value=eff(p,"image_alt")||"";
+    $("#pListed").checked=!!eff(p,"listed");$("#pShow").checked=!!eff(p,"show_price");}
+  show("#pAltBox",!!p.image);
+  // Everyone sees the history; only the owner sees a form that saves.
+  document.querySelectorAll("#pForm input,#pForm select,#pForm textarea").forEach(el=>el.disabled=!isOwner());
+  show("#pSave",isOwner());show("#pDiscard",isOwner()&&nd>0);
+  priceWhy();
+  if(!keep)$("#prodBox").scrollIntoView({block:"start"});
+  try{const h=await api.history({p_product_id:id});if(CPROD!==id)return;renderHistory(h);}
+  catch(err){readFailed(err,"#pMsg");}
+}
+// The reason box only matters when the price is being changed.
+function priceWhy(){const p=CAT&&CAT.products.find(x=>x.id===CPROD);if(!p)return;
+  const v=num($("#pPrice").value);show("#pWhyBox",isOwner()&&!isNaN(v)&&Math.round(v*100)!==toP(eff(p,"price")));}
+$("#pPrice").addEventListener("input",priceWhy);
+function renderHistory(h){
+  const live=(h.live_changes||[]).map(c=>`<div class="dk-hrow live"><b>Went live: ${money(toP(c.old_price))} → ${money(toP(c.new_price))}</b><small>Release ${c.release_no} · ${noteTime(c.live_at)}</small></div>`);
+  const edits=(h.edits||[]).map(e=>`<div class="dk-hrow"><span>${esc(FIELD[e.field]||e.field)}: ${esc(valText(e.field,e.old_value))} → ${e.new_value==null?"draft discarded":esc(valText(e.field,e.new_value))}</span>
+    <small>Draft by ${esc(e.edited_by)} · ${noteTime(e.edited_at)}${e.reason?" · "+esc(e.reason):""} · ${e.release_no?"in release "+e.release_no:"not in a release"}</small></div>`);
+  $("#pHist").innerHTML=live.concat(edits).join("")||`<p class="dk-help">No changes yet.</p>`;}
+$("#pClose").addEventListener("click",()=>{CPROD=null;show("#prodBox",false);});
+
+// Save draft: one database call per field that differs from what is shown
+// now (the draft, or the live value). The database checks every value.
+function productChanges(p){
+  const out=[],put=(f,v)=>{const cur=eff(p,f);if(JSON.stringify(v)!==JSON.stringify(cur==null?null:cur))out.push([f,v]);};
+  const price=num($("#pPrice").value);
+  if(isNaN(price))return{err:"Type the price as a number, e.g. 78 or 78.50."};
+  if(Math.round(price*100)!==toP(eff(p,"price")))out.push(["price",Math.round(price*100)/100]);
+  put("availability",$("#pAvail").value);
+  put("name",$("#pName").value.trim().replace(/\s+/g," "));
+  put("unit",$("#pUnit").value.trim().replace(/\s+/g," "));
+  put("size_label",$("#pSize").value.trim()||null);
+  const order=$("#pOrder").value.trim();
+  if(!/^\d{1,4}$/.test(order))return{err:"The display order must be a whole number from 0 to 9999."};
+  put("sort_order",+order);
+  put("description",$("#pDesc").value.trim().replace(/\s+/g," ")||null);
+  if(p.image)put("image_alt",$("#pAlt").value.trim().replace(/\s+/g," ")||null);
+  put("listed",$("#pListed").checked);put("show_price",$("#pShow").checked);
+  return{out};}
+$("#pSave").addEventListener("click",async()=>{
+  const btn=$("#pSave");if(btn.disabled)return;const p=CAT.products.find(x=>x.id===CPROD);if(!p)return;
+  $("#pErr").textContent="";$("#pMsg").textContent="";
+  const c=productChanges(p);if(c.err){$("#pErr").textContent=c.err;return;}
+  if(!c.out.length){$("#pMsg").textContent="Nothing changed.";return;}
+  const why=$("#pWhy").value.trim();
+  if(c.out.some(([f])=>f==="price")&&!why){$("#pErr").textContent="Say why the price is changing: it is kept in the product's history.";$("#pWhy").focus();return;}
+  busy(btn,true,"Saving…");let saved=0;
+  try{for(const[f,v]of c.out){const key=JSON.stringify(["draft",p.id,f,v,f==="price"?why:null]);
+      await api.draftProduct({p_product_id:p.id,p_field:f,p_value:v,p_reason:f==="price"?why:null,p_request_id:reqFor(key)});
+      doneReq(key);saved++;}
+    await showCatalogue();openProduct(p.id);
+    $("#pMsg").textContent=`Saved as a draft (${saved} ${saved===1?"change":"changes"}). Invoices and the website keep the live values until a release goes live.`;}
+  catch(err){if(saved)await showCatalogue().then(()=>openProduct(p.id,true)).catch(()=>{});
+    catFailed(err,"#pErr");}
+  finally{busy(btn,false);}
+});
+$("#pDiscard").addEventListener("click",async()=>{
+  const btn=$("#pDiscard");if(btn.disabled)return;const id=CPROD,key=JSON.stringify(["discard",id]);
+  busy(btn,true,"Discarding…");$("#pErr").textContent="";
+  try{await api.discardDrafts({p_product_id:id,p_field:null,p_request_id:reqFor(key)});doneReq(key);
+    await showCatalogue();openProduct(id);$("#pMsg").textContent="Drafts discarded: the live values stay.";}
+  catch(err){catFailed(err,"#pErr");}finally{busy(btn,false);}
+});
+
+// One category: note, order, listed.
+function openCategory(id){
+  const c=CAT&&CAT.categories.find(x=>x.id===id);if(!c)return;CCAT=id;
+  show("#prodBox",false);show("#bulkBox",false);show("#catBox",true);$("#cErr").textContent="";
+  const d=c.drafts||{},g=f=>Object.prototype.hasOwnProperty.call(d,f)?d[f]:c[f];
+  $("#cTitle").textContent=c.name;$("#cNote").value=g("note")||"";$("#cOrder").value=g("sort_order");$("#cListed").checked=!!g("listed");
+  $("#catBox").scrollIntoView({block:"start"});}
+$("#cClose").addEventListener("click",()=>{CCAT=null;show("#catBox",false);});
+$("#cSave").addEventListener("click",async()=>{
+  const btn=$("#cSave");if(btn.disabled)return;const c=CAT.categories.find(x=>x.id===CCAT);if(!c)return;
+  const d=c.drafts||{},g=f=>Object.prototype.hasOwnProperty.call(d,f)?d[f]:c[f],ch=[];
+  const note=$("#cNote").value.trim().replace(/\s+/g," ")||null,order=$("#cOrder").value.trim();
+  if(!/^\d{1,4}$/.test(order)){$("#cErr").textContent="The display order must be a whole number from 0 to 9999.";return;}
+  if(note!==(g("note")||null))ch.push(["note",note]);if(+order!==+g("sort_order"))ch.push(["sort_order",+order]);
+  if($("#cListed").checked!==!!g("listed"))ch.push(["listed",$("#cListed").checked]);
+  if(!ch.length){$("#cErr").textContent="Nothing changed.";return;}
+  busy(btn,true,"Saving…");$("#cErr").textContent="";
+  try{for(const[f,v]of ch){const key=JSON.stringify(["cat",c.id,f,v]);
+      await api.draftCategory({p_category_id:c.id,p_field:f,p_value:v,p_request_id:reqFor(key)});doneReq(key);}
+    CCAT=null;show("#catBox",false);await showCatalogue();$("#catMsg").textContent=`${c.name}: saved as a draft.`;}
+  catch(err){catFailed(err,"#cErr");}finally{busy(btn,false);}
+});
+
+// Several prices: pick products, an amount or a percentage, a reason. The
+// new prices shown are only a preview; the database works them out.
+$("#bulkOpen").addEventListener("click",()=>{
+  show("#prodBox",false);show("#catBox",false);show("#bulkBox",true);["#bulkErr"].forEach(e=>$(e).textContent="");
+  $("#bAmt").value="";$("#bWhy").value="";
+  $("#bulkPick").innerHTML=CAT.categories.map(c=>{const items=CAT.products.filter(p=>p.category===c.name);if(!items.length)return"";
+    return`<fieldset class="dk-bulkcat"><legend><label class="dk-check"><input type="checkbox" data-bcat="${esc(c.name)}"> ${esc(c.name)}</label></legend>
+      ${items.map(p=>`<label class="dk-check"><input type="checkbox" data-bpid="${p.id}"> ${esc(eff(p,"name"))} <small>${money(toP(eff(p,"price")))}</small></label>`).join("")}</fieldset>`;}).join("");
+  bulkPreview();$("#bulkBox").scrollIntoView({block:"start"});});
+$("#bulkNo").addEventListener("click",()=>show("#bulkBox",false));
+$("#bulkPick").addEventListener("change",e=>{const c=e.target.closest("[data-bcat]");
+  if(c)c.closest("fieldset").querySelectorAll("[data-bpid]").forEach(x=>x.checked=c.checked);bulkPreview();});
+["#bAmt"].forEach(s=>$(s).addEventListener("input",bulkPreview));
+document.querySelectorAll('input[name="bmode"]').forEach(r=>r.addEventListener("change",bulkPreview));
+const bulkIds=()=>[...document.querySelectorAll("#bulkPick [data-bpid]:checked")].map(x=>+x.dataset.bpid);
+const bulkMode=()=>(document.querySelector('input[name="bmode"]:checked')||{}).value||"amount";
+function bulkAmount(){return num(String($("#bAmt").value).replace(/^\s*[−–]/,"-"));}
+function bulkPreview(){const ids=bulkIds(),a=bulkAmount(),mode=bulkMode();
+  $("#bulkShow").innerHTML=!ids.length||isNaN(a)||!a?"":ids.map(id=>{const p=CAT.products.find(x=>x.id===id),from=toP(eff(p,"price"));
+    const to=mode==="amount"?from+Math.round(a*100):Math.round(from*(1+a/100));
+    return`<div class="dk-hrow"><span>${esc(eff(p,"name"))}</span><small>${money(from)} → <b>${to>0?money(to):"not possible"}</b></small></div>`;}).join("");}
+$("#bulkSave").addEventListener("click",async()=>{
+  const btn=$("#bulkSave");if(btn.disabled)return;const ids=bulkIds(),a=bulkAmount(),mode=bulkMode(),why=$("#bWhy").value.trim();
+  $("#bulkErr").textContent="";
+  if(!ids.length){$("#bulkErr").textContent="Pick at least one product.";return;}
+  if(isNaN(a)||!a){$("#bulkErr").textContent="Type the amount to add (or take away, with −).";return;}
+  if(!why){$("#bulkErr").textContent="Say why the prices are changing: it is kept in each product's history.";return;}
+  const amt=mode==="amount"?Math.round(a*100)/100:a,key=JSON.stringify(["bulk",ids,mode,amt,why]);
+  busy(btn,true,"Saving…");
+  try{const r=await api.bulkPrices({p_product_ids:ids,p_mode:mode,p_amount:amt,p_reason:why,p_request_id:reqFor(key)});doneReq(key);
+    show("#bulkBox",false);await showCatalogue();
+    $("#catMsg").textContent=`${r.changed} ${+r.changed===1?"price":"prices"} saved as drafts. Nothing is live until a release is published and confirmed.`;}
+  catch(err){catFailed(err,"#bulkErr");}finally{busy(btn,false);}
+});
+
+// ---- Website: status, changes waiting, preview, publish, releases ----
+async function showWebsite(){
+  view("#webV","catalogue");["#wMsg","#wPubMsg","#wRelMsg","#nMsg2","#bkMsg","#wErr"].forEach(e=>$(e).textContent="");
+  show("#wPrev",false);BACK=null;show("#wBackBox",false);
+  let pv,rels;
+  try{[WEB,pv,rels]=await Promise.all([api.webStatus(),api.preview(),api.releases({p_limit:30})]);}
+  catch(err){return readFailed(err,"#wMsg");}
+  const L=WEB.live;
+  $("#wLive").textContent=L?`thecementpeople.com shows release ${L.release_no} (since ${noteTime(L.since)}): ${L.note}`:"No release recorded yet.";
+  $("#wWait").textContent=WEB.waiting?`Release ${WEB.waiting.release_no} is waiting to go to the website (${WEB.waiting.note}).`:"";
+  // Changes waiting: the database's own list (drafts against the live release).
+  const ch=pv.changes||[];
+  $("#wChanges").innerHTML=ch.length?ch.map(c=>`<div class="dk-hrow"><span><b>${esc(c.name)}</b> · ${esc(FIELD[c.field]||c.field)}</span>
+    <small>${esc(valText(c.field,c.old))} → <b>${esc(valText(c.field,c.new))}</b></small></div>`).join("")
+    :`<p class="dk-help">No changes waiting. Draft changes in Products first.</p>`;
+  show("#wPubBox",isOwner()&&ch.length>0);WEB.preview=pv.catalogue;
+  $("#wNote").value=$("#wNote").value||"";
+  renderReleases(rels);renderNotice();renderBackups();
+}
+// Preview: the price list as the release would hold it, on a phone-width
+// card (listed products only; hidden prices and availability as customers
+// will see them). The website draws its own page from the release.
+function previewHTML(cat){
+  return cat.categories.filter(c=>c.listed).map(c=>{const items=cat.products.filter(p=>p.category===c.name&&p.listed);if(!items.length)return"";
+    return`<div class="dk-pv-cat"><h4>${esc(c.name)}</h4>${c.note?`<p>${esc(c.note)}</p>`:""}${items.map(p=>`<div class="dk-pv-item ${p.availability==="unavailable"?"off":""}">
+      <span>${esc(p.name)}<small>${esc(p.unit)}${p.availability==="on_request"?" · On request":""}</small></span>
+      <b>${p.availability==="unavailable"?"Currently unavailable":p.show_price?money(toP(p.price)):"Call for price"}</b></div>`).join("")}</div>`;}).join("");}
+$("#wPrevBtn").addEventListener("click",()=>{const box=$("#wPrev");
+  if(!box.hidden){show("#wPrev",false);return;}box.innerHTML=previewHTML(WEB.preview);show("#wPrev",true);});
+$("#wPublish").addEventListener("click",async()=>{
+  const btn=$("#wPublish");if(btn.disabled)return;const note=$("#wNote").value.trim();$("#wErr").textContent="";
+  if(!note){$("#wErr").textContent="Add a short note saying what this release changes.";$("#wNote").focus();return;}
+  const key=JSON.stringify(["publish",note]);busy(btn,true,"Publishing…");
+  try{const r=await api.publish({p_note:note,p_request_id:reqFor(key)});doneReq(key);$("#wNote").value="";
+    await showWebsite();
+    $("#wPubMsg").textContent=`Release ${r.release_no} made. It is waiting: publishing to the website arrives in the next update, so invoices and the website keep today's prices.`;}
+  catch(err){catFailed(err,"#wErr");}finally{busy(btn,false);}
+});
+const REL_STATE={live:"On the website",queued:"Waiting",superseded:"Replaced by a newer release",building:"Building",unresolved:"Being checked",failed:"Failed",earlier:"Earlier"};
+function renderReleases(rels){
+  $("#wRels").innerHTML=(rels||[]).map(r=>`<div class="dk-hrow"><span><b>Release ${r.release_no}</b> <i class="dk-tag ${r.status==="live"?"live":r.status==="queued"?"draft":""}">${esc(REL_STATE[r.status]||r.status)}${r.status==="superseded"&&r.superseded_by?" ("+r.superseded_by+")":""}</i></span>
+    <small>${esc(r.note)} · ${esc(r.published_by)} · ${noteTime(r.published_at)}${r.change_count?` · ${r.change_count} ${r.change_count===1?"change":"changes"}`:""}</small>
+    ${isOwner()&&r.status!=="live"?`<button type="button" class="dk-link" data-back="${r.release_no}">Bring this back</button>`:""}</div>`).join("")||`<p class="dk-help">No releases yet.</p>`;}
+$("#wRels").addEventListener("click",e=>{const b=e.target.closest("[data-back]");if(!b)return;
+  BACK=+b.dataset.back;$("#wBackLabel").textContent=`Why bring back release ${BACK}? A new release is made with its catalogue.`;
+  $("#wBackWhy").value="";$("#wBackErr").textContent="";show("#wBackBox",true);$("#wBackWhy").focus();});
+$("#wBackNo").addEventListener("click",()=>{BACK=null;show("#wBackBox",false);});
+$("#wBackYes").addEventListener("click",async()=>{
+  const btn=$("#wBackYes");if(btn.disabled||!BACK)return;const why=$("#wBackWhy").value.trim();
+  if(!why){$("#wBackErr").textContent="Give a reason: it is kept with the release.";return;}
+  const src=BACK,key=JSON.stringify(["back",src,why]);busy(btn,true,"Saving…");$("#wBackErr").textContent="";
+  try{const r=await api.bringBack({p_release_no:src,p_reason:why,p_request_id:reqFor(key)});doneReq(key);
+    await showWebsite();$("#wRelMsg").textContent=`Release ${r.release_no} made with release ${src}'s catalogue. It is waiting, like any release.`;}
+  catch(err){catFailed(err,"#wBackErr");}finally{busy(btn,false);}
+});
+
+// ---- The emergency notice (owner) ----
+function renderNotice(){
+  const n=WEB.notice||{};
+  $("#nState").textContent=n.showing?`Showing: “${n.message}”${n.ends_at?` until ${noteTime(n.ends_at)}`:""}. The website starts showing notices with the next update.`
+    :n.is_on&&n.ends_at?`Ended ${noteTime(n.ends_at)}: “${n.message}”.`:"No notice is on.";
+  show("#nEdit",isOwner());if(!isOwner())return;
+  $("#nText").value=n.message||"";$("#nEnds").value="";$("#nErr").textContent="";nCount();
+  $("#nOn").textContent=n.showing?"Update the notice":"Show the notice";show("#nOff",!!n.is_on);}
+function nCount(){$("#nCount").textContent=`${$("#nText").value.length} of 140`;}
+$("#nText").addEventListener("input",nCount);
+async function saveNotice(on,btn){
+  if(btn.disabled)return;const msg=$("#nText").value.trim(),ends=$("#nEnds").value;$("#nErr").textContent="";
+  if(on&&!msg){$("#nErr").textContent="Write the notice first.";return;}
+  const endsIso=on&&ends?new Date(ends).toISOString():null;
+  if(endsIso&&new Date(endsIso)<=new Date()){$("#nErr").textContent="The end time must be in the future.";return;}
+  const key=JSON.stringify(["notice",on,on?msg:null,endsIso]);busy(btn,true,"Saving…");
+  try{WEB=Object.assign(WEB,await api.setNotice({p_on:on,p_message:on?msg:null,p_ends_at:endsIso,p_request_id:reqFor(key)}));doneReq(key);
+    renderNotice();$("#nMsg2").textContent=on?"Notice saved.":"Notice switched off.";}
+  catch(err){catFailed(err,"#nErr");}finally{busy(btn,false);}}
+$("#nOn").addEventListener("click",()=>saveNotice(true,$("#nOn")));
+$("#nOff").addEventListener("click",()=>saveNotice(false,$("#nOff")));
+
+// ---- Backups: created, verified, restore-tested (design section 7) ----
+const BK={created:"Backup made",verified:"Backup verified",restore_tested:"Restore tested"};
+function renderBackups(){
+  const b=WEB.backups||{};
+  $("#bkStates").innerHTML=Object.keys(BK).map(k=>{const e=b[k];
+    return`<div class="dk-hrow"><span><b>${BK[k]}</b> ${e?`<i class="dk-tag ${e.passed?"live":"off"}">${e.passed?"Passed":"Failed"}</i>`:`<i class="dk-tag off">Never</i>`}</span>
+      <small>${e?`${noteTime(e.happened_at)} · ${esc(e.evidence)}`:"Nothing recorded yet"}</small></div>`;}).join("")
+    +(WEB.backup_warnings||[]).map(w=>`<p class="dk-flag">${esc(w)}</p>`).join("");
+  show("#bkEdit",isOwner());if(isOwner()&&!$("#bkWhen").value)$("#bkWhen").value=localNow();}
+function localNow(){const d=new Date(Date.now()-new Date().getTimezoneOffset()*60000);return d.toISOString().slice(0,16);}
+$("#bkSave").addEventListener("click",async()=>{
+  const btn=$("#bkSave");if(btn.disabled)return;$("#bkErr").textContent="";
+  const k=$("#bkKind").value,ok=(document.querySelector('input[name="bkok"]:checked')||{}).value!=="no",when=$("#bkWhen").value,ev=$("#bkEv").value.trim();
+  if(!when){$("#bkErr").textContent="Say when it happened.";return;}
+  if(!ev){$("#bkErr").textContent="Describe the evidence: where the copy is, what was checked.";return;}
+  const at=new Date(when).toISOString(),key=JSON.stringify(["backup",k,ok,at,ev]);busy(btn,true,"Saving…");
+  try{WEB=Object.assign(WEB,await api.recordBackup({p_kind:k,p_passed:ok,p_happened_at:at,p_evidence:ev,p_request_id:reqFor(key)}));doneReq(key);
+    $("#bkEv").value="";$("#bkWhen").value="";renderBackups();$("#bkMsg").textContent=`${BK[k]}: recorded.`;}
+  catch(err){catFailed(err,"#bkErr");}finally{busy(btn,false);}
+});
+
+// ---- Home: only what needs the owner's attention ----
+async function showWebAlerts(){
+  show("#hWeb",false);if(!isOwner())return;
+  let w;try{w=await api.webStatus();}catch(err){return;}   // Home's figures matter more; this card just stays hidden
+  const rows=[];
+  if(+w.draft_count)rows.push(`<a class="dk-hrow" href="#/website"><b>${w.draft_count} catalogue ${+w.draft_count===1?"change":"changes"} not yet published</b><small>Review and publish</small></a>`);
+  if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>Publishing to the website arrives in the next update</small></a>`);
+  if(w.notice&&w.notice.showing)rows.push(`<a class="dk-hrow" href="#/website"><b>A notice is on</b><small>“${esc(w.notice.message)}”</small></a>`);
+  (w.backup_warnings||[]).forEach(t=>rows.push(`<a class="dk-hrow warn" href="#/website"><b>${esc(t)}</b><small>Backups</small></a>`));
+  $("#hWebRows").innerHTML=rows.join("");show("#hWeb",rows.length>0);
+}
+
 // ---- 9. Screens and the address -----------------------------------------------
 // One page, four screens, picked by the part of the address after "#/":
 //   #/  Home · #/invoices  the list · #/invoice/<id>  one invoice · #/new
 // Anything else after "#" (a sign-in link's details) is not a screen.
-const VIEWS=["#homeV","#listV","#ledV","#notesV","#invV"];
+const VIEWS=["#homeV","#listV","#ledV","#notesV","#catV","#webV","#invV"];
 let HERE="#/",SKIP=false;   // HERE: the screen shown now (for "Go back")
 const canEdit=()=>!!ME&&(ME.role==="owner"||ME.role==="sales");
 function view(name,tab){VIEWS.forEach(v=>show(v,v===name));
@@ -2127,6 +2455,8 @@ function parseRoute(){
   if(parts[0]==="invoices")return{name:"invoices",params};
   if(parts[0]==="payments")return{name:"payments",params};
   if(parts[0]==="notes")return{name:"notes",params};
+  if(parts[0]==="catalogue")return{name:"catalogue",params};
+  if(parts[0]==="website")return{name:"website",params};
   if(parts[0]==="invoice"&&/^\d+$/.test(parts[1]||"")&&parts[2]==="credit")return{name:"credit-form",id:+parts[1],params};
   if(parts[0]==="invoice"&&/^\d+$/.test(parts[1]||""))return{name:"invoice",id:+parts[1],params};
   if(parts[0]==="credit"&&/^\d+$/.test(parts[1]||""))return{name:"credit",id:+parts[1],params};
@@ -2154,6 +2484,8 @@ async function route(){
   if(r.name==="invoices")return showList(r.params);
   if(r.name==="payments")return showLedger(r.params);
   if(r.name==="notes")return showNotes(r.params);
+  if(r.name==="catalogue")return showCatalogue();
+  if(r.name==="website")return showWebsite();
   if(r.name==="receipt"){view("#invV","invoices");return showReceipt(r.id);}
   if(r.name==="credit-form"){view("#invV","invoices");return openCredit(r.id);}
   if(r.name==="credit"){view("#invV","invoices");CN=null;return showCredit(r.id);}
@@ -2234,7 +2566,7 @@ async function showHome(){
     $("#hCredit").textContent=money(toP(h.in_credit||0));
     $("#recent").innerHTML=recent.rows.length?recent.rows.map(rowHTML).join(""):`<p class="dk-help">No invoices yet.</p>`;
   }catch(err){readFailed(err,"#homeMsg");}
-  showSwitch();
+  showSwitch();showWebAlerts();
 }
 
 // Search: by number, part of a name, or a phone number in any Ghana format.
@@ -2319,5 +2651,5 @@ else{
 }
 
 // For the tests (and nothing else): the desk's own functions.
-window.TCPDesk={makeCreditPdf,waCreditText,credit:()=>CDOC,creditForm:()=>CN,cnOp:()=>pendingCn(),parseEstimate,num,totals,problems,waNumber,waText,makePdf,makeReceiptPdf,waReceiptText,linesForDb,searchTerms,ledgerTerms,state:()=>S,doc:()=>DOC,receipt:()=>RDOC,pay:()=>PAY,fix:()=>FIX,op:()=>pendingOp()};
+window.TCPDesk={previewHTML,catalogue:()=>CAT,website:()=>WEB,pending:()=>({...PEND}),makeCreditPdf,waCreditText,credit:()=>CDOC,creditForm:()=>CN,cnOp:()=>pendingCn(),parseEstimate,num,totals,problems,waNumber,waText,makePdf,makeReceiptPdf,waReceiptText,linesForDb,searchTerms,ledgerTerms,state:()=>S,doc:()=>DOC,receipt:()=>RDOC,pay:()=>PAY,fix:()=>FIX,op:()=>pendingOp()};
 })();

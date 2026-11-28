@@ -163,6 +163,12 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
         <a class="dk-btn ghost dk-wide" href="#/notes">Search notes</a>
         <p id="homeMsg" class="dk-msg" role="alert"></p>
       </div>
+      <!-- Catalogue: what needs the owner's attention about the website
+           (drafts waiting, a release waiting, the notice, backups) -->
+      <div id="hWeb" class="dk-card" hidden>
+        <h2>Website and catalogue</h2>
+        <div id="hWebRows" class="dk-list"></div>
+      </div>
       <!-- Phase 2.3: the credit notes switch (owner only). Off = no new
            credit notes; the owner can still cancel a wrong one. -->
       <div id="cnSwitch" class="dk-card" hidden>
@@ -280,6 +286,169 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       <div id="nsRows" class="dk-list"></div>
       <button type="button" id="nsMore" class="dk-btn dk-wide" hidden>Show more</button>
       <p id="nsMsg" class="dk-msg" role="alert"></p>
+    </section>
+
+    <!-- Catalogue pull request 1 (Catalogue and Publishing Design v1.3):
+         what TCP sells. Changes are DRAFTS: invoices and the website keep
+         the live values until a release goes live (pull request 2). -->
+    <section id="catV" hidden>
+      <div class="dk-card">
+        <h2>Catalogue</h2>
+        <div class="dk-chips" role="group" aria-label="Catalogue">
+          <a class="on" href="#/catalogue">Products</a>
+          <a href="#/website">Website</a>
+        </div>
+        <p id="catInfo" class="dk-help" role="status"></p>
+        <div id="catOwner" class="dk-row" hidden>
+          <button type="button" id="bulkOpen" class="dk-btn">Change several prices</button>
+          <a id="catToWeb" class="dk-btn primary" href="#/website" hidden>Review and publish</a>
+        </div>
+        <p id="catMsg" class="dk-msg" role="alert"></p>
+      </div>
+      <!-- Several prices at once (design section 7) -->
+      <div id="bulkBox" class="dk-card" hidden>
+        <h2>Change several prices</h2>
+        <p class="dk-help">Pick the products, then add or take away an amount or a percentage. Each starts from its draft price, or its live price if it has no draft. Nothing goes live until a release is published and confirmed on the website.</p>
+        <div id="bulkPick" class="dk-bulk"></div>
+        <fieldset class="dk-methods"><legend>Change by</legend>
+          <label><input type="radio" name="bmode" value="amount" checked> Amount (GH₵)</label>
+          <label><input type="radio" name="bmode" value="percent"> Percentage</label>
+        </fieldset>
+        <div class="dk-grid">
+          <div><label for="bAmt">Add (use − to take away)</label><input id="bAmt" inputmode="decimal" autocomplete="off" placeholder="e.g. 5 or −2.50"></div>
+          <div><label for="bWhy">Reason</label><input id="bWhy" maxlength="300" autocomplete="off" placeholder="e.g. Supplier increase"></div>
+        </div>
+        <div id="bulkShow" class="dk-list"></div>
+        <p id="bulkErr" class="dk-lerr" role="alert"></p>
+        <div class="dk-row">
+          <button type="button" id="bulkSave" class="dk-btn primary">Save as drafts</button>
+          <button type="button" id="bulkNo" class="dk-btn ghost">Cancel</button>
+        </div>
+      </div>
+      <!-- One product: its live values, its drafts, its history -->
+      <div id="prodBox" class="dk-card" hidden>
+        <h2 id="pTitle"></h2>
+        <p id="pLive" class="dk-help"></p>
+        <div id="pForm">
+          <div class="dk-grid">
+            <div><label for="pPrice">Price (GH₵)</label><input id="pPrice" inputmode="decimal" autocomplete="off"></div>
+            <div id="pWhyBox"><label for="pWhy">Why the price is changing</label><input id="pWhy" maxlength="300" autocomplete="off" placeholder="e.g. Supplier increase"></div>
+            <div><label for="pAvail">Availability</label>
+              <select id="pAvail"><option value="available">Available</option><option value="on_request">On request</option><option value="unavailable">Unavailable</option></select></div>
+            <div><label for="pName">Name</label><input id="pName" maxlength="80" autocomplete="off"></div>
+            <div><label for="pUnit">Unit</label><input id="pUnit" maxlength="40" autocomplete="off"></div>
+            <div><label for="pSize">Size tag (rods)</label><input id="pSize" maxlength="20" autocomplete="off"></div>
+            <div><label for="pOrder">Display order (lower first)</label><input id="pOrder" inputmode="numeric" autocomplete="off"></div>
+            <div class="wide"><label for="pDesc">Description (optional)</label><textarea id="pDesc" rows="2" maxlength="300"></textarea></div>
+            <div class="wide" id="pAltBox"><label for="pAlt">Photo description (for screen readers)</label><input id="pAlt" maxlength="200" autocomplete="off"></div>
+          </div>
+          <label class="dk-check"><input type="checkbox" id="pListed"> Listed on the website</label>
+          <label class="dk-check"><input type="checkbox" id="pShow"> Show the price on the website</label>
+          <p id="pErr" class="dk-lerr" role="alert"></p>
+          <div class="dk-row">
+            <button type="button" id="pSave" class="dk-btn primary">Save draft</button>
+            <button type="button" id="pDiscard" class="dk-btn" hidden>Discard drafts</button>
+            <button type="button" id="pClose" class="dk-btn ghost">Close</button>
+          </div>
+        </div>
+        <p id="pMsg" class="dk-msg" role="alert"></p>
+        <h3>History</h3>
+        <div id="pHist" class="dk-list"></div>
+      </div>
+      <!-- One category: note, order, listed -->
+      <div id="catBox" class="dk-card" hidden>
+        <h2 id="cTitle"></h2>
+        <label for="cNote">Note under the tab heading (optional)</label>
+        <input id="cNote" maxlength="200" autocomplete="off">
+        <div class="dk-grid"><div><label for="cOrder">Display order (lower first)</label><input id="cOrder" inputmode="numeric" autocomplete="off"></div></div>
+        <label class="dk-check"><input type="checkbox" id="cListed"> Listed on the website</label>
+        <p id="cErr" class="dk-lerr" role="alert"></p>
+        <div class="dk-row">
+          <button type="button" id="cSave" class="dk-btn primary">Save draft</button>
+          <button type="button" id="cClose" class="dk-btn ghost">Close</button>
+        </div>
+      </div>
+      <div id="catRows"></div>
+    </section>
+
+    <!-- Website: releases, publishing, the notice, backups -->
+    <section id="webV" hidden>
+      <div class="dk-card">
+        <h2>Website</h2>
+        <div class="dk-chips" role="group" aria-label="Catalogue">
+          <a href="#/catalogue">Products</a>
+          <a class="on" href="#/website">Website</a>
+        </div>
+        <p id="wLive" class="dk-help" role="status"></p>
+        <p id="wWait" class="dk-help" role="status"></p>
+        <p class="dk-help dk-soon">Publishing to the website is not connected yet: it arrives in the next update. Until then a published release waits here, and invoices and thecementpeople.com keep today's prices.</p>
+        <p id="wMsg" class="dk-msg" role="alert"></p>
+      </div>
+      <div class="dk-card">
+        <h2>Changes waiting</h2>
+        <div id="wChanges" class="dk-list"></div>
+        <div id="wPubBox" hidden>
+          <button type="button" id="wPrevBtn" class="dk-btn">Preview the price list</button>
+          <div id="wPrev" class="dk-preview" hidden></div>
+          <label for="wNote">Note for this release</label>
+          <input id="wNote" maxlength="200" autocomplete="off" placeholder="e.g. Cement prices up GH₵5">
+          <p id="wErr" class="dk-lerr" role="alert"></p>
+          <button type="button" id="wPublish" class="dk-btn primary dk-wide">Publish release</button>
+        </div>
+        <p id="wPubMsg" class="dk-msg" role="alert"></p>
+      </div>
+      <div class="dk-card">
+        <h2>Releases</h2>
+        <div id="wRels" class="dk-list"></div>
+        <div id="wBackBox" hidden>
+          <label for="wBackWhy" id="wBackLabel">Why bring it back?</label>
+          <input id="wBackWhy" maxlength="200" autocomplete="off">
+          <p id="wBackErr" class="dk-lerr" role="alert"></p>
+          <div class="dk-row">
+            <button type="button" id="wBackYes" class="dk-btn primary">Bring it back</button>
+            <button type="button" id="wBackNo" class="dk-btn ghost">Cancel</button>
+          </div>
+        </div>
+        <p id="wRelMsg" class="dk-msg" role="alert"></p>
+      </div>
+      <div class="dk-card">
+        <h2>Emergency notice</h2>
+        <p id="nState" class="dk-help" role="status"></p>
+        <div id="nEdit" hidden>
+          <label for="nText">Notice (up to 140 characters)</label>
+          <input id="nText" maxlength="140" autocomplete="off" placeholder="e.g. No deliveries today: roads closed">
+          <small id="nCount" class="dk-count"></small>
+          <label for="nEnds">Ends (optional)</label>
+          <input id="nEnds" type="datetime-local">
+          <p id="nErr" class="dk-lerr" role="alert"></p>
+          <div class="dk-row">
+            <button type="button" id="nOn" class="dk-btn primary">Show the notice</button>
+            <button type="button" id="nOff" class="dk-btn" hidden>Switch it off</button>
+          </div>
+        </div>
+        <p id="nMsg2" class="dk-msg" role="alert"></p>
+      </div>
+      <div class="dk-card">
+        <h2>Backups</h2>
+        <div id="bkStates" class="dk-list"></div>
+        <div id="bkEdit" hidden>
+          <h3>Record a backup event</h3>
+          <div class="dk-grid">
+            <div><label for="bkKind">What happened</label>
+              <select id="bkKind"><option value="created">A backup copy was made</option><option value="verified">A copy was checked (verified)</option><option value="restore_tested">A restore test was done</option></select></div>
+            <div><label for="bkWhen">When</label><input id="bkWhen" type="datetime-local"></div>
+          </div>
+          <fieldset class="dk-methods"><legend>Result</legend>
+            <label><input type="radio" name="bkok" value="yes" checked> Passed</label>
+            <label><input type="radio" name="bkok" value="no"> Failed</label>
+          </fieldset>
+          <label for="bkEv">Evidence: where the copy is, what was checked</label>
+          <textarea id="bkEv" rows="3" maxlength="2000"></textarea>
+          <p id="bkErr" class="dk-lerr" role="alert"></p>
+          <button type="button" id="bkSave" class="dk-btn primary">Record it</button>
+        </div>
+        <p id="bkMsg" class="dk-msg" role="alert"></p>
+      </div>
     </section>
 
     <!-- One invoice: the form (new invoice or a draft) or the read-only view -->
@@ -661,6 +830,7 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       <a href="#/" data-tab="home">Home</a>
       <a href="#/invoices" data-tab="invoices">Invoices</a>
       <a href="#/payments" data-tab="payments">Payments</a>
+      <a href="#/catalogue" data-tab="catalogue">Catalogue</a>
       <a href="#/new" data-tab="new" id="tabNew">New invoice</a>
     </nav>
   </div>

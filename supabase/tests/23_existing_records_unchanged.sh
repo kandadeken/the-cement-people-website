@@ -40,7 +40,7 @@ trap 'dropdb --if-exists "$OLD" >/dev/null 2>&1 || true' EXIT
 for m in "$HERE"/migrations/*.sql; do
   [[ "$(basename "$m")" < "$P22" ]] && "${PSQL[@]}" -d "$OLD" -f "$m" >/dev/null
 done
-"${PSQL[@]}" -d "$OLD" -f "$HERE/seed.sql" >/dev/null
+"${PSQL[@]}" -d "$OLD" -f "$HERE/tests/support/seed_before_catalogue.sql" >/dev/null
 "${PSQL[@]}" -d "$OLD" -f "$HERE/tests/support/test_helpers.sql" >/dev/null
 [ "$(q "select count(*) from pg_tables where tablename = 'invoice_notes'")" = "0" ] || fail "the old database already has Phase 2.2"
 
