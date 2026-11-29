@@ -207,7 +207,7 @@ def test_b24_column_headings_repeat_on_every_page_with_rows(long):
 def test_b25_all_64_rows_printed_exactly(long):
     expected = [expected_row(i, product, qty)
                 for i, (product, qty) in enumerate(in_sections(long.expected, long.astro), start=1)]
-    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC) == 64  # 19 products since 29 Nov 2026
+    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC)  # 19 + 45 on the Astro site since 29 Nov 2026
     assert long.pdf.rows == expected
 
 

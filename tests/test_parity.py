@@ -25,7 +25,7 @@ import urllib.request
 
 import pytest
 
-from conftest import ROOT, SITE_URL, open_site, wait_bar, wait_slide
+from conftest import IDS, ROOT, SITE_URL, open_site, wait_bar, wait_slide
 
 SECTIONS = json.loads((ROOT / "tests" / "baseline" / "page-sections.json").read_text(encoding="utf-8"))
 
@@ -110,6 +110,7 @@ def test_t03_search_words_find_the_right_products(browser, words, expected):
     page, errors = open_site(browser)
     if _is_astro(page) and words == "iron rods":
         expected = [p for p in expected if p != "i8"]
+    expected = [p for p in expected if p in IDS]  # the rollback copy has no 20 mm rods
     page.fill("#q", words)
     found = page.evaluate("[...document.querySelectorAll('#list [data-inc]')].map(b => b.dataset.inc)")
     assert found == expected, f"search {words!r} found {found}"

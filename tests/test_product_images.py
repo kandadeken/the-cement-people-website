@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from conftest import ROOT, SITE_URL, goto_tab, open_site
+from conftest import IDS, ROOT, SITE_URL, goto_tab, open_site
 
 # Both versions are tested: the live index.html, and the Astro build in web/
 # (GitHub runs the whole tests/ folder against it on port 4321). The product
@@ -129,7 +129,8 @@ def test_p04_rod_sizes_are_text_tags(browser):
     tags = page.evaluate(
         "[...document.querySelectorAll('#list .sz')].map(b => b.textContent.trim())")
     sizes = ["16 mm", "14 mm", "12 mm", "11.5 mm", "10 mm", "8 mm"]
-    sizes = ["20 mm"] + sizes  # 20 mm added to both tabs on 29 Nov 2026
+    if "i7" in IDS:
+        sizes = ["20 mm"] + sizes  # 20 mm added to both tabs on 29 Nov 2026 (not in the rollback copy)
     assert tags == sizes + sizes  # single piece tab, then per ton tab
     page.context.close()
 

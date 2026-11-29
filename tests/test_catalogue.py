@@ -12,9 +12,10 @@ TOTAL = sum(p["price"] for p in PRODUCTS)
 
 def test_n01_baseline_file_is_sound():
     assert BASELINE["source_commit"] == "d3f0e86"
-    assert len(PRODUCTS) == 19
-    assert len({p["id"] for p in PRODUCTS}) == 19, "product ids must be unique"
-    assert len({(p["category"], p["name"]) for p in PRODUCTS}) == 19
+    ALL = BASELINE["products"]  # the full list, including any not in the rollback copy
+    assert len(ALL) == 19
+    assert len({p["id"] for p in ALL}) == 19, "product ids must be unique"
+    assert len({(p["category"], p["name"]) for p in ALL}) == 19
     for p in PRODUCTS:
         assert p["name"].strip() and p["unit"].strip() and p["category"].strip()
         assert isinstance(p["price"], (int, float)) and p["price"] > 0, p

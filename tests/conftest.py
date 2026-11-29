@@ -39,9 +39,13 @@ PRODUCTS = BASELINE["products"]
 # this run tests that copy (no TCP_SITE_URL given). Since 19 Nov 2026.
 SINGLE_FILE_RUN = SITE_URL == (ROOT / "index.html").as_uri()
 if SINGLE_FILE_RUN:
+    # Products added after that copy was frozen (the 20 mm rods, 29 Nov 2026)
+    # are not in it, so its runs leave them out.
+    PRODUCTS = [p for p in PRODUCTS if p["id"] not in BASELINE.get("notInSingleFile", [])]
     for _p in PRODUCTS:
         _p["price"] = BASELINE.get("singleFilePrices", {}).get(_p["id"], _p["price"])
 BY_ID = {p["id"]: p for p in PRODUCTS}
+IDS = {p["id"] for p in PRODUCTS}  # the products on the site under test
 SYMBOL = BASELINE["currency_symbol"]
 
 WA_PREFIX = "https://wa.me/233558463468?text="

@@ -11,6 +11,10 @@
     "i1": 102,
     "i3": 58
   },
+  "notInSingleFile": [
+    "i7",
+    "j7"
+  ],
   "source_commit": "d3f0e86",
   "currency": "GHS",
   "currency_symbol": "GH₵",
