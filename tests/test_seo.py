@@ -6,7 +6,7 @@ the business details and the machine-readable descriptions are all there,
 are correct, and contain nothing invented.
 
 Reference files (independent of the website's own source):
-    baseline/products.json   the 18 products
+    baseline/products.json   the 19 products
     baseline/business.json   the confirmed business details, title, description
 
 Where they run: only against a served site (TCP_SITE_URL=http://...), which
@@ -238,7 +238,7 @@ TAGS = re.compile(r"<[^>]+>")
 
 def test_s01_all_17_products_are_in_the_html_without_javascript(html, page):
     rows = [(TAGS.sub("", name), unit, price) for name, unit, price in ROW.findall(html)]
-    assert len(rows) == len(PRODUCTS) == 18
+    assert len(rows) == len(PRODUCTS) == 19
     assert sorted(rows) == sorted((p["name"], p["unit"], money(p["price"])) for p in PRODUCTS)
     # Each category is a heading a crawler can read, under "Products and prices".
     # ("Delivery" is the estimate panel's own small heading, 17 Nov 2026.)

@@ -15,7 +15,7 @@ the change broke something and should not be merged.
 | `test_baseline_35.py` | 35 | The original quotation checks: estimate behaviour, WhatsApp message, A4 PDF, references, long quotations, mobile, script errors |
 | `test_catalogue.py` | 6 | All 17 product names, units and prices match `baseline/products.json` on the price list, the estimate, the WhatsApp message and the PDF; the Print button works |
 | `test_product_images.py` | 15 | Product photos exist and stay small; cement and wire photos load straight away with alt text; both rod tabs show the same shared photo, then a visible heading and a "how it's sold" note; rod sizes are text tags; a missing photo is left out while the heading stays; no sideways scrolling on a phone, including on the rod tabs once the font and photo load; a phone gets the small 720 px rod photo for both tabs; every thumbnail exists in every size (80 to 360 px); thumbnails show at 96 px on computers and tablets and 80 px on phones, with the whole box used for the photo, and each screen (1×, 1.25×, 2×, 3×) downloads the size that suits it without names wrapping or prices being pushed out; the phone photo is no taller than the row's text |
-| `test_seo.py` | 13 | Search-engine and AI readability of the Astro site: all 18 products present in the HTML without JavaScript and identical to what the engine draws; title, description, canonical address and link preview; structured data valid and containing only the confirmed details in `baseline/business.json`; business details visible; heading outline; image descriptions and sizes; sitemap; robots.txt; no broken links; logo file |
+| `test_seo.py` | 13 | Search-engine and AI readability of the Astro site: all 19 products present in the HTML without JavaScript and identical to what the engine draws; title, description, canonical address and link preview; structured data valid and containing only the confirmed details in `baseline/business.json`; business details visible; heading outline; image descriptions and sizes; sitemap; robots.txt; no broken links; logo file |
 | `test_seo_live.py` | 8 | Search-engine basics on the live single-file site: title is only "The Cement People"; description and canonical address; structured data valid, linked and containing only the confirmed details in `baseline/business.json` (one shop in Kasoa, delivery areas as areas served, no ratings or prices); robots.txt lets search engines in and names the sitemap; sitemap.xml lists the homepage; GitHub Pages publishes both files; the title goes back to normal after printing |
 
 `baseline/ORIGINAL_35_CHECKS.md` maps each of the 35 tests to the check it
@@ -90,7 +90,7 @@ change deliberate and visible in review.
 - **Browsers.** Only Chrome/Chromium is tested. Safari on iPhone prints the
   quotation but does not print page numbers or the continuation header; that
   is a browser limitation, not covered here.
-- **Long quotation.** The site has 18 products, which fit on one page. To test
+- **Long quotation.** The site has 19 products, which fit on one page. To test
   multi-page quotations, the `long` scenario adds 45 synthetic "Test item"
   products to the browser's memory for that one page. They never exist in the
   website files; `test_b35` checks that. The items are then added to the
@@ -127,7 +127,7 @@ tests/
 ├─ test_seo.py                search-engine checks (Astro site only)
 ├─ test_seo_live.py           search-engine basics on the live site
 ├─ baseline/
-│  ├─ products.json           reference copy of the 18 products
+│  ├─ products.json           reference copy of the 19 products
 │  ├─ business.json           reference copy of the confirmed business details
 │  ├─ ORIGINAL_35_CHECKS.md   mapping from the original checks to today's tests
 │  ├─ original_checks.py      the original script, kept unchanged for the record

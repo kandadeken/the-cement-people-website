@@ -190,7 +190,7 @@ def test_b22_five_thousand_references_do_not_repeat(short):
     assert short.unique_refs >= 4998, f"only {short.unique_refs} of 5000 references were different"
 
 
-# ---- Long quotation (18 real + 45 synthetic rows) --------------------------
+# ---- Long quotation (19 real + 45 synthetic rows) --------------------------
 def test_b23_long_quotation_flows_to_extra_pages(long):
     assert long.pdf.count >= 2
     assert all(abs(w - A4_POINTS[0]) < 1 and abs(h - A4_POINTS[1]) < 1
@@ -204,10 +204,10 @@ def test_b24_column_headings_repeat_on_every_page_with_rows(long):
     assert "#DESCRIPTIONQTYUNITPRICEAMOUNT" in squash(long.pdf.pages[1])
 
 
-def test_b25_all_63_rows_printed_exactly(long):
+def test_b25_all_64_rows_printed_exactly(long):
     expected = [expected_row(i, product, qty)
                 for i, (product, qty) in enumerate(in_sections(long.expected, long.astro), start=1)]
-    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC) == 63  # 18 products since 29 Nov 2026
+    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC) == 64  # 19 products since 29 Nov 2026
     assert long.pdf.rows == expected
 
 

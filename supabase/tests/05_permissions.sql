@@ -18,7 +18,7 @@ reset role;
 set request.jwt.claim.sub = '';
 set role anon;
 -- Can read the catalogue: published products only, no price where hidden.
-select tcp_test.ok((select count(*) from public.public_catalogue) = 19, '18 published products plus x1');
+select tcp_test.ok((select count(*) from public.public_catalogue) = 20, '19 published products plus x1');
 select tcp_test.ok((select price from public.public_catalogue where site_id = 'x1') is null, 'hidden price not shown');
 select tcp_test.ok(not exists (select 1 from public.public_catalogue where site_id = 'x2'), 'unpublished not shown');
 -- Can read nothing else, and do nothing.

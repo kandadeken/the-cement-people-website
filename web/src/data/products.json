@@ -92,6 +92,14 @@
     "size": "8 mm"
   },
   {
+    "id": "j7",
+    "category": "Iron Rods (Per Ton)",
+    "name": "Iron rod 20 mm",
+    "unit": "ton",
+    "price": 6800,
+    "size": "20 mm"
+  },
+  {
     "id": "j1",
     "category": "Iron Rods (Per Ton)",
     "name": "Iron rod 16 mm",

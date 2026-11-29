@@ -504,7 +504,7 @@ def short(browser):
 
 @pytest.fixture(scope="session")
 def long(browser):
-    """A 63-row estimate: the 18 real products plus 45 synthetic ones, to force extra pages."""
+    """A 64-row estimate: the 19 real products plus 45 synthetic ones, to force extra pages."""
     page, errors = open_site(browser)
     # Test fixture: extend the catalogue in this browser tab's memory only.
     page.evaluate(

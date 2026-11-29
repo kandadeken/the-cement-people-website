@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Starting price list (seed data)
 --
--- The 18 products on thecementpeople.com today, copied from
+-- The 19 products on thecementpeople.com today, copied from
 -- web/src/data/products.json on 21 November 2026 (prices and the 20 mm rod
 -- updated 29 November 2026). Supabase loads this file
 -- into local and test databases. For the real project it is the starting
@@ -28,5 +28,6 @@ insert into public.products (site_id, name, category, unit, current_price, publi
   ('j6', 'Iron rod 8 mm', 'Iron Rods (Per Ton)', 'ton', 6800.00, true, true),
   ('i8', 'Binding wire', 'Binding Wire', 'roll', 60.00, true, true),
   -- Added 29 Nov 2026. Listed last so the numbers of the products above stay
-  -- the same; the website shows it first in the single-piece rods.
-  ('i7', 'Iron rod 20 mm', 'Iron Rods (Single Piece)', '30 ft rod', 160.00, true, true);
+  -- the same; the website shows them first in each rods tab.
+  ('i7', 'Iron rod 20 mm', 'Iron Rods (Single Piece)', '30 ft rod', 160.00, true, true),
+  ('j7', 'Iron rod 20 mm', 'Iron Rods (Per Ton)', 'ton', 6800.00, true, true);

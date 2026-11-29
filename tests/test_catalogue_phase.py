@@ -122,14 +122,14 @@ def test_c04_per_ton_price_shown_once(browser):
     assert per_ton["once"] == f"{money(TON)} per ton, all sizes", per_ton
     assert per_ton["rowPrices"] and all(p == "" for p in per_ton["rowPrices"]), f"rows should not show the price: {per_ton}"
     # ...but each row keeps it, hidden from view, for screen readers and search engines.
-    assert per_ton["hiddenPrices"] == [money(TON)] * 6, per_ton
+    assert per_ton["hiddenPrices"] == [money(TON)] * 7, per_ton  # 7 sizes since 29 Nov 2026 (20 mm added)
     others = page.evaluate("""() => [...document.querySelectorAll('#list .slide')]
         .filter(s => !s.querySelector('h3').innerText.includes('Per Ton'))
         .map(s => [!!s.querySelector('.cat-price'), [...s.querySelectorAll('.row .pr')].every(e => e.innerText.trim())])""")
     # Cement, single pieces and (since 17 Nov 2026) binding wire's own tab.
     assert others == [[False, True], [False, True], [False, True]], f"cement and single-piece rows must keep their prices: {others}"
     page.fill("#q", "ton")
-    wait_rows(page, 6)  # the six rods sold by the ton
+    wait_rows(page, 7)  # the seven rods sold by the ton (20 mm added 29 Nov 2026)
     found = page.evaluate("[...document.querySelectorAll('#list .row .pr')].map(e => e.innerText.trim())")
     assert found and all(p == money(TON) for p in found), f"search results should show each price: {found}"
     assert not errors, errors

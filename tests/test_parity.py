@@ -97,9 +97,9 @@ def test_t02_sliding_the_price_list_switches_the_tab(browser):
 
 
 @pytest.mark.parametrize("words,expected", [
-    ("tonne", ["j1", "j2", "j3", "j4", "j5", "j6"]),
-    ("ton", ["j1", "j2", "j3", "j4", "j5", "j6"]),
-    ("iron rods", ["i7", "i1", "i2", "i3", "i4", "i5", "i6", "i8", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("tonne", ["j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("ton", ["j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("iron rods", ["i7", "i1", "i2", "i3", "i4", "i5", "i6", "i8", "j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
     ("12 mm", ["i3", "j3"]),
     ("binding", ["i8"]),
 ])
