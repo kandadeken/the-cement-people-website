@@ -3607,7 +3607,7 @@ def test_k03_history_publish_waits_and_nothing_goes_live(browser):
 def test_k04_second_publish_replaces_and_bring_back(browser):
     page, errors = _cat(browser)
     _cat_loaded(page)
-    for site_id, price in [("c2", "100"), ("c3", "115")]:
+    for site_id, price in [("c2", "105"), ("c3", "115")]:  # c2 is GH₵100 live since 29 Nov 2026
         _open_prod(page, site_id)
         page.fill("#pPrice", price); page.fill("#pWhy", "Supplier"); page.click("#pSave")
         page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
@@ -3657,7 +3657,8 @@ def test_k05_several_prices_at_once(browser):
     page.fill("#bAmt", "10"); page.fill("#bWhy", "Steel up 10%")
     assert "GH₵6,800.00 → GH₵7,480.00" in page.text_content("#bulkShow")
     page.click("#bulkSave")
-    page.wait_for_function("document.querySelector('#catMsg').textContent.startsWith('6 prices saved as drafts')")
+    # 7 sizes by the ton since 29 Nov 2026 (20 mm added).
+    page.wait_for_function("document.querySelector('#catMsg').textContent.startsWith('7 prices saved as drafts')")
     assert page.evaluate("__db.cat.drafts[%d].price" % BY_SITE["j1"]["id"]) == 7480
     assert not errors
 

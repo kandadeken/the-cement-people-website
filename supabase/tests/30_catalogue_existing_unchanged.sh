@@ -141,7 +141,7 @@ diff -q "/tmp/$OLD.reqs" "/tmp/$OLD.reqs2" >/dev/null || fail "the earlier publi
 [ "$(q "select count(*) from public.products p join public.catalogue_releases r on r.release_no = 1
           join lateral jsonb_array_elements(r.catalogue -> 'products') x on x ->> 'site_id' = p.site_id
          where (x ->> 'price')::numeric = p.current_price and x ->> 'name' = p.name and x ->> 'unit' = p.unit
-           and x ->> 'category' = p.category and (x ->> 'listed')::boolean = p.listed")" = "17" ] || fail "release 1 differs from the live values"
+           and x ->> 'category' = p.category and (x ->> 'listed')::boolean = p.listed")" = "19" ] || fail "release 1 differs from the live values"
 
 # ---------------------------------------------- 5. drafts and releases touch nothing
 run "select public.draft_bulk_price_change(array[1, 2, 3, 4], 'amount', 10, 'Test', gen_random_uuid());" >/dev/null

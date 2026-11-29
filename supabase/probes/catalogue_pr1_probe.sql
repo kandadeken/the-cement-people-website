@@ -51,11 +51,11 @@ declare o uuid; r jsonb; ok boolean; d text;
 begin
   insert into probe_log(step,ok,detail) select 'A1 one release, the baseline', count(*)=1, count(*)::text from public.catalogue_releases;
   insert into probe_log(step,ok,detail) select 'A2 fingerprint recomputes', fingerprint=tcp_private.release_fingerprint(release_no,catalogue), fingerprint from public.catalogue_releases where release_no=1;
-  insert into probe_log(step,ok,detail) select 'A3 17 products and 4 categories in release 1',
-    jsonb_array_length(catalogue->'products')=17 and jsonb_array_length(catalogue->'categories')=4,
+  insert into probe_log(step,ok,detail) select 'A3 every product and 4 categories in release 1',
+    jsonb_array_length(catalogue->'products')=(select count(*) from public.products) and jsonb_array_length(catalogue->'categories')=4,
     jsonb_array_length(catalogue->'products')||' / '||jsonb_array_length(catalogue->'categories') from public.catalogue_releases where release_no=1;
   insert into probe_log(step,ok,detail) select 'A4 release 1 holds every live price',
-    count(*)=17, count(*)::text from public.products p join public.catalogue_releases r on r.release_no=1
+    count(*)=(select count(*) from public.products), count(*)::text from public.products p join public.catalogue_releases r on r.release_no=1
     join lateral jsonb_array_elements(r.catalogue->'products') x on x->>'site_id'=p.site_id where (x->>'price')::numeric=p.current_price and x->>'name'=p.name;
   insert into probe_log(step,ok,detail) select 'A5 website shows release 1 (baseline)', how='baseline', how from public.site_live;
   insert into probe_log(step,ok,detail) select 'A6 old request retired, old state kept', string_agg(status||'/'||legacy_status,',')='retired/pending', string_agg(status||'/'||legacy_status,',') from public.site_publish_requests;
@@ -86,7 +86,7 @@ begin
   r:=public.record_backup_event('created',true,now(),'Probe record',gen_random_uuid());
   insert into probe_log(step,ok,detail) values ('B5 notice and backup record saved', (r->'notice'->>'is_on')::boolean and r->'backups'->'created' is not null, (r->'backup_warnings')::text);
   r:=public.catalogue_state();
-  insert into probe_log(step,ok,detail) values ('B6 catalogue_state lists 17 products', jsonb_array_length(r->'products')=17, (r->>'draft_count'));
+  insert into probe_log(step,ok,detail) values ('B6 catalogue_state lists every product', jsonb_array_length(r->'products')=(select count(*) from public.products), (r->>'draft_count'));
   execute 'reset role';
   execute 'set local role anon';
   r:=public.public_site_notice();

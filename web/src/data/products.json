@@ -13,7 +13,7 @@
     "category": "Cement",
     "name": "Supacem 42.5R",
     "unit": "50 kg bag",
-    "price": 98,
+    "price": 100,
     "image": "/images/products/supacem-42-5.webp",
     "imageAlt": "Supacem Supa Power 42.5R bag, kraft brown with black panel"
   },
@@ -36,11 +36,19 @@
     "imageAlt": "Ghacem Super Strong Waterproof 42.5N bag, black and yellow panel with blue waves"
   },
   {
+    "id": "i7",
+    "category": "Iron Rods (Single Piece)",
+    "name": "Iron rod 20 mm",
+    "unit": "30 ft rod",
+    "price": 160,
+    "size": "20 mm"
+  },
+  {
     "id": "i1",
     "category": "Iron Rods (Single Piece)",
     "name": "Iron rod 16 mm",
     "unit": "30 ft rod",
-    "price": 102,
+    "price": 100,
     "size": "16 mm"
   },
   {
@@ -56,7 +64,7 @@
     "category": "Iron Rods (Single Piece)",
     "name": "Iron rod 12 mm",
     "unit": "30 ft rod",
-    "price": 58,
+    "price": 55,
     "size": "12 mm"
   },
   {
@@ -82,6 +90,14 @@
     "unit": "30 ft rod",
     "price": 25,
     "size": "8 mm"
+  },
+  {
+    "id": "j7",
+    "category": "Iron Rods (Per Ton)",
+    "name": "Iron rod 20 mm",
+    "unit": "ton",
+    "price": 7200,
+    "size": "20 mm"
   },
   {
     "id": "j1",

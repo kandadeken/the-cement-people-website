@@ -15,8 +15,8 @@ select tcp_test.ok((select r.release_no from public.site_live l join public.cata
 select tcp_test.ok((select how from public.site_live) = 'baseline', 'A3 marked as the baseline');
 select tcp_test.ok((select fingerprint = tcp_private.release_fingerprint(release_no, catalogue)
                       from public.catalogue_releases where release_no = 1), 'A4 fingerprint recomputes');
-select tcp_test.ok((select jsonb_array_length(catalogue -> 'products') from public.catalogue_releases where release_no = 1) = 17,
-                   'A5 17 products in release 1');
+select tcp_test.ok((select jsonb_array_length(catalogue -> 'products') from public.catalogue_releases where release_no = 1) = 19,
+                   'A5 19 products in release 1');
 select tcp_test.ok((select jsonb_array_length(catalogue -> 'categories') from public.catalogue_releases where release_no = 1) = 4,
                    'A6 4 categories in release 1');
 -- The same values the website file has (spot checks across every kind).
@@ -33,7 +33,7 @@ select tcp_test.ok((select x ->> 'note' from public.catalogue_releases r, jsonb_
 -- The website's order: categories, then products within them.
 select tcp_test.ok((select string_agg(x ->> 'site_id', ',' order by n) from public.catalogue_releases r,
                       jsonb_array_elements(r.catalogue -> 'products') with ordinality as t(x, n) where r.release_no = 1)
-                   = 'c1,c2,c3,c4,i1,i2,i3,i4,i5,i6,j1,j2,j3,j4,j5,j6,i8', 'A10 the website order');
+                   = 'c1,c2,c3,c4,i7,i1,i2,i3,i4,i5,i6,j7,j1,j2,j3,j4,j5,j6,i8', 'A10 the website order (20 mm first)');
 select tcp_test.ok((select count(*) from public.site_publish_requests) = 0, 'A11 nothing queued');
 
 -- ======================================================= B. the live guard
@@ -151,7 +151,7 @@ select tcp_test.ok((public.draft_bulk_price_change(array[1, 2, 3, 4], 'amount', 
 reset role;
 select tcp_test.ok((select string_agg(p.site_id || '=' || d.value::text, ' ' order by p.id) from public.product_drafts d
                       join public.products p on p.id = d.product_id where d.field = 'price')
-                   = 'c1=87.00 c2=103.00 c3=115.00 c4=125.00', 'C16 from the draft (c1 82+5) or live price');
+                   = 'c1=87.00 c2=105.00 c3=115.00 c4=125.00', 'C16 from the draft (c1 82+5) or live price');
 set request.jwt.claim.sub = :owner;
 set role authenticated;
 select tcp_test.ok((public.draft_bulk_price_change(array[1, 2, 3, 4], 'amount', 5, 'Supplier increase', 'bbbbbbbb-0000-0000-0000-000000000001') ->> 'replayed')::boolean,
@@ -180,7 +180,7 @@ select tcp_test.ok((select count(*) from public.category_drafts) = 1, 'C20 one c
 -- ======================================================= D. permissions
 set request.jwt.claim.sub = :sales;
 set role authenticated;
-select tcp_test.ok(jsonb_array_length(public.catalogue_state() -> 'products') = 17, 'D1 sales sees the catalogue');
+select tcp_test.ok(jsonb_array_length(public.catalogue_state() -> 'products') = 19, 'D1 sales sees the catalogue');
 select tcp_test.ok(public.website_status() ? 'live', 'D2 sales sees the website status');
 select tcp_test.ok(jsonb_typeof(public.product_history(1) -> 'edits') = 'array', 'D3 sales sees a history');
 select tcp_test.fails($$select public.draft_product_change(1, 'price', '90', 'x', gen_random_uuid())$$, 'sales role cannot');
@@ -229,7 +229,7 @@ select tcp_test.ok((select status from public.site_publish_requests q join publi
 select tcp_test.ok((select r.release_no from public.site_live l join public.catalogue_releases r on r.id = l.release_id) = 1,
                    'E5 the website still shows release 1');
 select tcp_test.ok((select string_agg(current_price::text, ' ' order by id) from public.products where id <= 4)
-                   = '75.00 98.00 110.00 120.00', 'E6 live prices unchanged');
+                   = '75.00 100.00 110.00 120.00', 'E6 live prices unchanged');
 select tcp_test.ok((select availability from public.products where id = 5) = 'available', 'E7 availability unchanged');
 select tcp_test.ok((select count(*) from public.price_changes) = 0, 'E8 no live change recorded');
 -- Drafts stay until a confirmation (pull request 2) clears them.
