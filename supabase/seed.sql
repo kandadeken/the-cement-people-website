@@ -30,4 +30,4 @@ insert into public.products (site_id, name, category, unit, current_price, publi
   -- Added 29 Nov 2026. Listed last so the numbers of the products above stay
   -- the same; the website shows them first in each rods tab.
   ('i7', 'Iron rod 20 mm', 'Iron Rods (Single Piece)', '30 ft rod', 160.00, true, true),
-  ('j7', 'Iron rod 20 mm', 'Iron Rods (Per Ton)', 'ton', 6800.00, true, true);
+  ('j7', 'Iron rod 20 mm', 'Iron Rods (Per Ton)', 'ton', 7200.00, true, true);

@@ -1,5 +1,5 @@
 {
-  "description": "Reference copy of the product catalogue as published on thecementpeople.com at commit d3f0e86 (tag v1-single-file). Tests compare the website against this file. Change a price here only in the same pull request that changes it on the website. Since then: the four cement names gained their strength class letter (32.5R, 42.5R, 42.5N) in PR #6, matching the bags. 19 Nov 2026: Supacem 42.5R GH₵100 to GH₵98 and iron rods per ton GH₵7,000 to GH₵6,800 on the Astro site (Daniel). The single-file rollback copy keeps its old prices, listed under \"singleFilePrices\"; tests/conftest.py uses those when it tests that copy. 29 Nov 2026 (Daniel): Iron rod 20 mm added: single piece GH₵160 (id i7) and per ton GH₵6,800 (id j7); the single-file rollback copy does not have them; Supacem 42.5R GH₵98 to GH₵100; single-piece 16 mm GH₵102 to GH₵100 and 12 mm GH₵58 to GH₵55 (10 mm stays GH₵40).",
+  "description": "Reference copy of the product catalogue as published on thecementpeople.com at commit d3f0e86 (tag v1-single-file). Tests compare the website against this file. Change a price here only in the same pull request that changes it on the website. Since then: the four cement names gained their strength class letter (32.5R, 42.5R, 42.5N) in PR #6, matching the bags. 19 Nov 2026: Supacem 42.5R GH₵100 to GH₵98 and iron rods per ton GH₵7,000 to GH₵6,800 on the Astro site (Daniel). The single-file rollback copy keeps its old prices, listed under \"singleFilePrices\"; tests/conftest.py uses those when it tests that copy. 29 Nov 2026 (Daniel): Iron rod 20 mm added: single piece GH₵160 (id i7) and per ton GH₵7,200 (id j7, 45 pcs × GH₵160); the single-file rollback copy does not have them; Supacem 42.5R GH₵98 to GH₵100; single-piece 16 mm GH₵102 to GH₵100 and 12 mm GH₵58 to GH₵55 (10 mm stays GH₵40).",
   "singleFilePrices": {
     "c2": 100,
     "j1": 7000,
@@ -97,7 +97,7 @@
       "category": "Iron Rods (Per Ton)",
       "name": "Iron rod 20 mm",
       "unit": "ton",
-      "price": 6800
+      "price": 7200
     },
     {
       "id": "j1",
