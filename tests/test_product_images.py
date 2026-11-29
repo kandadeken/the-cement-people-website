@@ -129,7 +129,8 @@ def test_p04_rod_sizes_are_text_tags(browser):
     tags = page.evaluate(
         "[...document.querySelectorAll('#list .sz')].map(b => b.textContent.trim())")
     sizes = ["16 mm", "14 mm", "12 mm", "11.5 mm", "10 mm", "8 mm"]
-    assert tags == sizes + sizes  # single piece tab, then per ton tab
+    # 20 mm is sold by the piece only (added 29 Nov 2026).
+    assert tags == ["20 mm"] + sizes + sizes  # single piece tab, then per ton tab
     page.context.close()
 
 

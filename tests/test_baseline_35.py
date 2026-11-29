@@ -28,8 +28,8 @@ def test_b01_steppers_typed_quantity_and_totals(short):
     assert short.lines == [
         {"name": "Supacem 42.5R", "detail": f"{money(BY_ID['c2']['price'])} per 50 kg bag", "qty": "9",
          "amount": money(9 * BY_ID["c2"]["price"])},
-        {"name": "Iron rod 12 mm", "detail": f"{money(58)} per 30 ft rod", "qty": "24",
-         "amount": money(1392)},
+        {"name": "Iron rod 12 mm", "detail": f"{money(BY_ID['i3']['price'])} per 30 ft rod", "qty": "24",
+         "amount": money(24 * BY_ID["i3"]["price"])},
     ]
     # Astro site since the estimate redesign (17 Nov 2026): delivery shown
     # first as "To be confirmed", then "Total (excl. delivery)". The
@@ -75,7 +75,7 @@ def test_b07_whatsapp_items_quantities_prices_line_totals(short):
         "1. Supacem 42.5R (50 kg bag)\n"
         f"   9 × {money(BY_ID['c2']['price'])} = {money(9 * BY_ID['c2']['price'])}\n"
         "2. Iron rod 12 mm (30 ft rod)\n"
-        f"   24 × {money(58)} = {money(1392)}")
+        f"   24 × {money(BY_ID['i3']['price'])} = {money(24 * BY_ID['i3']['price'])}")
 
 
 def test_b08_whatsapp_materials_total(short):
@@ -190,7 +190,7 @@ def test_b22_five_thousand_references_do_not_repeat(short):
     assert short.unique_refs >= 4998, f"only {short.unique_refs} of 5000 references were different"
 
 
-# ---- Long quotation (17 real + 45 synthetic rows) --------------------------
+# ---- Long quotation (18 real + 45 synthetic rows) --------------------------
 def test_b23_long_quotation_flows_to_extra_pages(long):
     assert long.pdf.count >= 2
     assert all(abs(w - A4_POINTS[0]) < 1 and abs(h - A4_POINTS[1]) < 1
@@ -204,10 +204,10 @@ def test_b24_column_headings_repeat_on_every_page_with_rows(long):
     assert "#DESCRIPTIONQTYUNITPRICEAMOUNT" in squash(long.pdf.pages[1])
 
 
-def test_b25_all_62_rows_printed_exactly(long):
+def test_b25_all_63_rows_printed_exactly(long):
     expected = [expected_row(i, product, qty)
                 for i, (product, qty) in enumerate(in_sections(long.expected, long.astro), start=1)]
-    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC) == 62
+    assert len(expected) == len(PRODUCTS) + len(SYNTHETIC) == 63  # 18 products since 29 Nov 2026
     assert long.pdf.rows == expected
 
 

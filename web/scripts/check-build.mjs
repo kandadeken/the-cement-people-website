@@ -15,7 +15,7 @@
      5. The canonical address is https://thecementpeople.com/.
      6. Every file the homepage links to (images, scripts, styles, icons)
         is really in the build.
-     7. All 17 products are written into the page, as the tests expect.
+     7. All 18 products are written into the page, as the tests expect.
 
    Usage:  node scripts/check-build.mjs        (from web/)
    Exit code 0 = safe; anything else = a list of problems, and stop.
@@ -78,7 +78,7 @@ if (existsSync(file("index.html"))) {
 
   // 7. All products are in the page itself.
   const rows = (html.match(/data-inc="/g) || []).length;
-  if (rows !== 17) problems.push(`expected 17 products in the page, found ${rows}`);
+  if (rows !== 18) problems.push(`expected 18 products in the page, found ${rows}`);
 
   if (problems.length === 0) {
     console.log(`Build check passed: ${refs.size} linked files present, open to search engines, CNAME ${cname}.`);

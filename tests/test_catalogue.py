@@ -1,6 +1,6 @@
 """New in Phase 0: the product catalogue matches the reference copy.
 
-tests/baseline/products.json records all 17 product names, units and prices
+tests/baseline/products.json records all 18 product names, units and prices
 as published at commit d3f0e86 (tag v1-single-file). These tests fail if any
 of them differs anywhere a customer can see it: the price list, the on-screen
 estimate, the WhatsApp message or the PDF quotation.
@@ -12,9 +12,9 @@ TOTAL = sum(p["price"] for p in PRODUCTS)
 
 def test_n01_baseline_file_is_sound():
     assert BASELINE["source_commit"] == "d3f0e86"
-    assert len(PRODUCTS) == 17
-    assert len({p["id"] for p in PRODUCTS}) == 17, "product ids must be unique"
-    assert len({(p["category"], p["name"]) for p in PRODUCTS}) == 17
+    assert len(PRODUCTS) == 18
+    assert len({p["id"] for p in PRODUCTS}) == 18, "product ids must be unique"
+    assert len({(p["category"], p["name"]) for p in PRODUCTS}) == 18
     for p in PRODUCTS:
         assert p["name"].strip() and p["unit"].strip() and p["category"].strip()
         assert isinstance(p["price"], (int, float)) and p["price"] > 0, p
