@@ -7,7 +7,7 @@ Checks the changes agreed with Daniel and ChatGPT on 17 Nov 2026:
   E01  the estimate is split into Cement / Iron rods (single pieces and by
        the ton) / Binding wire, each with its quantity and subtotal, and
        "Your order at a glance" adds up to the same quantities
-  E02  with 18 product lines, only the materials list scrolls: the heading,
+  E02  with 20 product lines, only the materials list scrolls: the heading,
        "View full estimate", "Clear estimate", the total and the WhatsApp
        button stay in the same place (computer, 390 px and 360 px phones)
   E03  nothing sticks out sideways on 360 px and 390 px phones
@@ -50,7 +50,8 @@ def _open(browser, width, height, mobile=False):
 
 
 # Every product, as a builder might order: 40 bags of each cement, 12 of each
-# single rod, 2.5 tons of each rod size, 6 rolls of wire. 17 lines.
+# single rod, 2.5 tons of each rod size, 6 rolls of wire. 19 lines
+# (17 until the 20 mm rod was added on 29 Nov 2026).
 def _fill_everything(page):
     page.evaluate("""() => { for (const p of P)
         qty[p.id] = p.unit === 'ton' ? 2.5 : p.cat === 'Cement' ? 40 : p.cat === 'Binding Wire' ? 6 : 12;
@@ -76,7 +77,7 @@ def test_e01_sections_quantities_and_subtotals(browser):
     wire = sum(p["price"] * 6 for p in PRODUCTS if p["category"] == "Binding Wire")
     assert sections == [
         {"name": "CEMENT", "count": "160 bags", "sub": money(cement), "lines": 4},
-        {"name": "IRON RODS", "count": "72 rods · 15 tons", "sub": money(pieces + tons), "lines": 12},
+        {"name": "IRON RODS", "count": "84 rods · 17.5 tons", "sub": money(pieces + tons), "lines": 14},
         {"name": "BINDING WIRE", "count": "6 rolls", "sub": money(wire), "lines": 1},
     ], sections
     # Inside "Iron rods": single pieces and by the ton, each with its own subtotal.
@@ -84,7 +85,7 @@ def test_e01_sections_quantities_and_subtotals(browser):
     assert subs == [f"Single pieces subtotal {money(pieces)}", f"By the ton subtotal {money(tons)}",
                     f"Iron rods subtotal {money(pieces + tons)}"], subs
     glance = page.evaluate("[...document.querySelectorAll('#glance .tiles div')].map(e => e.innerText.replace(/\\s+/g, ' '))")
-    assert glance == ["160 bags of cement", "72 individual rods", "15 tons of rods", "6 rolls of binding wire"], glance
+    assert glance == ["160 bags of cement", "84 individual rods", "17.5 tons of rods", "6 rolls of binding wire"], glance
     assert page.inner_text("#tot .gt").split("\n") == ["Total (excl. delivery)", money(_expected_total())]
     # The delivery line is still in the totals (it shows on phones and in the
     # full view); the desktop panel hides it since 18 Nov 2026 ("Option A").
@@ -105,7 +106,7 @@ def test_e02_only_the_materials_scroll(browser, size):
     # One more line than every product: a long, made-up name to test wrapping.
     page.evaluate("""() => { P.push({id: 'zz', cat: 'Cement', name: 'Extra-long test product name for wrapping checks 42.5R premium grade', unit: '50 kg bag', price: 99}); }""")
     _fill_everything(page)
-    assert page.locator("#lines .ln").count() == 18
+    assert page.locator("#lines .ln").count() == 20
     if mobile:
         page.click("#barBtn")
     else:

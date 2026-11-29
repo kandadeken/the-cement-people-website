@@ -167,7 +167,7 @@ Added to the live site (`../index.html`) on the `product-images` and
 | `iron-rods-1086.webp` | shared rod photo, default / mid-size screens | 1086 × 363 (~32 KB) |
 | `iron-rods-1440.webp` | shared rod photo, sharp screens | 1440 × 481 (~48 KB) |
 
-The rod photo carries only the label "8 mm to 16 mm | 30 ft length" (the
+The rod photo carries only the label "8 mm to 20 mm | 30 ft length" (the
 photo itself shows what the product is) and is the same for both rod tabs.
 The tab heading and how each tab is sold are page text, not part of the image.
 

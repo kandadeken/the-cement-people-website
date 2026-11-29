@@ -7,9 +7,11 @@ Catalogue and estimate phase checks (added 14 Nov 2026).
   C03  the price list keeps its sideways slide on computers and phones, so
        trackpad and touch swiping between categories keep working
        (Daniel, 15 Nov 2026: the original behaviour is the one to keep)
-  C04  rods by the ton: the shared price (e.g. GH₵6,800.00 per ton) is shown once
-       under the heading, not on every row; other tabs and search results
-       still show a price on every row
+  C04  rods by the ton: when every size costs the same per ton, that price is
+       shown once under the heading, not on every row; when sizes differ
+       (since 29 Nov 2026: 20 mm is GH₵7,200, the rest GH₵6,800) every row
+       shows its own price and the "all sizes" line is gone; other tabs and
+       search results always show a price on every row
   C05  rods by the ton go up and down in half tons (Add starts at 1 ton,
        smallest amount 0.5); the estimate, WhatsApp message and printed
        quotation use the half-ton amounts; cement still counts whole bags
@@ -35,7 +37,7 @@ import pytest
 
 from playwright.sync_api import expect
 
-from conftest import BY_ID, SITE_URL, goto_tab, money, open_site, settle, wait_bar, wait_rows, wait_slide
+from conftest import BY_ID, PRODUCTS, SITE_URL, goto_tab, money, open_site, settle, wait_bar, wait_rows, wait_slide
 
 # The shared per-ton rod price, from tests/baseline/products.json.
 TON = BY_ID["j3"]["price"]
@@ -116,22 +118,28 @@ def test_c04_per_ton_price_shown_once(browser):
     _skip_unless_astro(page)
     per_ton = page.evaluate("""() => { const sec = [...document.querySelectorAll('#list .slide')]
         .find(s => s.querySelector('h3').innerText.includes('Per Ton'));
-        return {once: sec.querySelector('.cat-price')?.innerText.trim(),
+        return {once: sec.querySelector('.cat-price')?.innerText.trim() ?? null,
                 rowPrices: [...sec.querySelectorAll('.row .pr')].map(e => e.getBoundingClientRect().width > 2 ? e.innerText.trim() : ''),
                 hiddenPrices: [...sec.querySelectorAll('.row .pr .vh')].map(e => e.textContent.trim())}; }""")
-    assert per_ton["once"] == f"{money(TON)} per ton, all sizes", per_ton
-    assert per_ton["rowPrices"] and all(p == "" for p in per_ton["rowPrices"]), f"rows should not show the price: {per_ton}"
-    # ...but each row keeps it, hidden from view, for screen readers and search engines.
-    assert per_ton["hiddenPrices"] == [money(TON)] * 6, per_ton
+    ton_products = [p for p in PRODUCTS if p["unit"] == "ton"]
+    if len({p["price"] for p in ton_products}) == 1:
+        assert per_ton["once"] == f"{money(TON)} per ton, all sizes", per_ton
+        assert per_ton["rowPrices"] and all(p == "" for p in per_ton["rowPrices"]), f"rows should not show the price: {per_ton}"
+        # ...but each row keeps it, hidden from view, for screen readers and search engines.
+        assert per_ton["hiddenPrices"] == [money(TON)] * len(ton_products), per_ton
+    else:
+        # Prices differ by size: no "all sizes" line, each row shows its own price.
+        assert per_ton["once"] is None, per_ton
+        assert per_ton["rowPrices"] == [money(p["price"]) for p in ton_products], per_ton
     others = page.evaluate("""() => [...document.querySelectorAll('#list .slide')]
         .filter(s => !s.querySelector('h3').innerText.includes('Per Ton'))
         .map(s => [!!s.querySelector('.cat-price'), [...s.querySelectorAll('.row .pr')].every(e => e.innerText.trim())])""")
     # Cement, single pieces and (since 17 Nov 2026) binding wire's own tab.
     assert others == [[False, True], [False, True], [False, True]], f"cement and single-piece rows must keep their prices: {others}"
     page.fill("#q", "ton")
-    wait_rows(page, 6)  # the six rods sold by the ton
+    wait_rows(page, len(ton_products))  # every rod sold by the ton
     found = page.evaluate("[...document.querySelectorAll('#list .row .pr')].map(e => e.innerText.trim())")
-    assert found and all(p == money(TON) for p in found), f"search results should show each price: {found}"
+    assert found == [money(p["price"]) for p in ton_products], f"search results should show each price: {found}"
     assert not errors, errors
     page.context.close()
 

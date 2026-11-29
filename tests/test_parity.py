@@ -25,7 +25,7 @@ import urllib.request
 
 import pytest
 
-from conftest import ROOT, SITE_URL, open_site, wait_bar, wait_slide
+from conftest import IDS, ROOT, SITE_URL, open_site, wait_bar, wait_slide
 
 SECTIONS = json.loads((ROOT / "tests" / "baseline" / "page-sections.json").read_text(encoding="utf-8"))
 
@@ -97,9 +97,9 @@ def test_t02_sliding_the_price_list_switches_the_tab(browser):
 
 
 @pytest.mark.parametrize("words,expected", [
-    ("tonne", ["j1", "j2", "j3", "j4", "j5", "j6"]),
-    ("ton", ["j1", "j2", "j3", "j4", "j5", "j6"]),
-    ("iron rods", ["i1", "i2", "i3", "i4", "i5", "i6", "i8", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("tonne", ["j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("ton", ["j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
+    ("iron rods", ["i7", "i1", "i2", "i3", "i4", "i5", "i6", "i8", "j7", "j1", "j2", "j3", "j4", "j5", "j6"]),
     ("12 mm", ["i3", "j3"]),
     ("binding", ["i8"]),
 ])
@@ -110,6 +110,7 @@ def test_t03_search_words_find_the_right_products(browser, words, expected):
     page, errors = open_site(browser)
     if _is_astro(page) and words == "iron rods":
         expected = [p for p in expected if p != "i8"]
+    expected = [p for p in expected if p in IDS]  # the rollback copy has no 20 mm rods
     page.fill("#q", words)
     found = page.evaluate("[...document.querySelectorAll('#list [data-inc]')].map(b => b.dataset.inc)")
     assert found == expected, f"search {words!r} found {found}"
