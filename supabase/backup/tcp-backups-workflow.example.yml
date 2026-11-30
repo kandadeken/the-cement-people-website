@@ -40,12 +40,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.schedule == '0 13 * * *' && '1300' || '0200' }}
+      # <run>-<attempt>-<slot>: 1300 or 0200 for the scheduled runs, "manual"
+      # for a run started by hand, so the Back Office's records say which.
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event_name != 'schedule' && 'manual' || (github.event.schedule == '0 13 * * *' && '1300' || '0200') }}
       PROJECT_LABEL: tcp-test
-      STATE_DIR: ${{ runner.temp }}/state
-      OUT_DIR: ${{ runner.temp }}/out
-      TARGET_DIR: ${{ runner.temp }}/target
     steps:
+      # Working folders on the GitHub machine (runner.temp can't be used in
+      # the job's env above, so they are set here).
+      - name: Working folders
+        run: |
+          echo "STATE_DIR=$RUNNER_TEMP/state" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+          echo "TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+
       # The scripts come from the public website repository's main branch:
       # the same files that were reviewed and tested there.
       - name: Check out the backup scripts
