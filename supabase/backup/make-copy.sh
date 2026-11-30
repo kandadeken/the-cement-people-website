@@ -9,8 +9,8 @@
 # What it makes, in OUT_DIR:
 #   schema.sql     TCP's tables, rules, functions and grants
 #   data.sql       every row of TCP's own tables (schemas public, tcp_private)
-#   logins.sql     the staff logins, column by column (see LOGINS below): no
-#                  password hashes, one-time tokens, pending changes or sessions
+#   logins.sql     the staff logins, column by column: no password hashes,
+#                  one-time tokens, pending changes or sessions
 #   manifest.json  written last: when, what, the check figures, and the size
 #                  and sha256 fingerprint of each of the three files
 #   details.json   what the backup records in the Back Office (no customer data)
@@ -92,9 +92,6 @@ members=$("${PSQL[@]}" -c "select string_agg(r.rolname, ',' order by r.rolname) 
                              join pg_roles r on r.oid = m.roleid where m.member = 'tcp_backup'::regrole")
 [ "$members" = "pg_read_all_data" ] || die "tcp_backup should belong to pg_read_all_data only, not: $members"
 
-# Logins: TCP signs in with email codes only, so no login should have a password.
-pw=$("${PSQL[@]}" -c "select count(*) from auth.users where coalesce(encrypted_password, '') <> ''")
-[ "$pw" = "0" ] || die "$pw login(s) have a password. The backup leaves passwords out on purpose; keeping them must be a deliberate decision (TCP Backup Routine, section 3). Nothing was copied."
 
 # The tables session A locks: every TCP table and the two login tables.
 TABLES=$("${PSQL[@]}" -c "
@@ -156,6 +153,11 @@ DB_BYTES=$(ask "select pg_database_size(current_database());")
 EXTENSIONS=$(ask "select coalesce(jsonb_agg(jsonb_build_object('name', e.extname, 'schema', n.nspname) order by e.extname), '[]')
                     from pg_extension e join pg_namespace n on n.oid = e.extnamespace;")
 DROPPED=$(ask "$DROPPED_SELECT;")
+# TCP signs in with email codes only, so password hashes are never copied.
+# Supabase itself gives a login made by an emailed code a random password
+# nobody knows, so a hash being there is normal; how many were left out is
+# noted in the manifest.
+PW_LEFT_OUT=$(ask "select count(*) from auth.users where coalesce(encrypted_password, '') <> '';")
 # \copy must be on one line.
 NL=$'\n'; USERS_LINE="${USERS_SELECT//$NL/ }"; IDS_LINE="${IDS_SELECT//$NL/ }"
 r=$(ask "\\copy ($USERS_LINE) to '$WORK/users.csv' with (format csv)
@@ -242,7 +244,8 @@ wait "$A_PID" 2>/dev/null || true
 for f in schema.sql data.sql logins.sql; do [ -s "$OUT_DIR/$f" ] || die "$f is empty"; done
 
 export TCP_PROJECT="$PROJECT_LABEL" TCP_RUN="$RUN_ID" TCP_MAJOR="$server_major" TCP_MIGRATION="$MIGRATION" \
-       TCP_SNAP="$SNAP" TCP_EXT="$EXTENSIONS" TCP_DROPPED="$DROPPED" TCP_FIGURES="$FIGURES" TCP_DB_BYTES="$DB_BYTES"
+       TCP_SNAP="$SNAP" TCP_EXT="$EXTENSIONS" TCP_DROPPED="$DROPPED" TCP_FIGURES="$FIGURES" TCP_DB_BYTES="$DB_BYTES" \
+       TCP_PW="$PW_LEFT_OUT"
 python3 - "$OUT_DIR" <<'PY'
 import hashlib, json, os, subprocess, sys
 out = sys.argv[1]
@@ -262,6 +265,7 @@ manifest = {
     "snapshot": E["TCP_SNAP"],
     "extensions": json.loads(E["TCP_EXT"]),
     "logins_keys_left_out": json.loads(E["TCP_DROPPED"]),
+    "logins_password_hashes_left_out": int(E["TCP_PW"]),
     "figures": json.loads(E["TCP_FIGURES"]),
     "files": files,
 }

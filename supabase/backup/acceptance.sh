@@ -51,9 +51,8 @@ start_project "$T/src" SRC
 S=(psql -X -q -t -A -v ON_ERROR_STOP=1 "$SRC_DB")
 LATEST=$(ls "$REPO/supabase/migrations" | tail -1 | cut -d_ -f1)
 
-# Staff logins made the way real ones are: an emailed code, no password.
-# (Supabase's admin "create user" gives a login a generated password, which
-# the backup would rightly refuse; tcp-test's invited login has none.)
+# Staff logins made with an emailed code, as in the Back Office. (Supabase
+# gives such a login a random password nobody knows; the backup never copies it.)
 new_login() {  # email -> id
   local id code
   curl -sS -X DELETE "$SRC_MAIL/api/v1/messages" >/dev/null || true
@@ -69,8 +68,7 @@ new_login() {  # email -> id
   | python3 -c "import json,sys; print(json.load(sys.stdin)['user']['id'])"
 }
 OWNER=$(new_login owner@tcp.test); SALES=$(new_login sales@tcp.test); RETIRED=$(new_login retired@tcp.test)
-[ "$("${S[@]}" -c "select count(*) from auth.users where coalesce(encrypted_password, '') <> ''")" = 0 ] \
-  || fail "the sample logins should have no password"
+
 "${S[@]}" -c "insert into public.staff (user_id, full_name, role, active) values
   ('$OWNER', 'Acceptance Owner', 'owner', true), ('$SALES', 'Acceptance Sales', 'sales', true),
   ('$RETIRED', 'Acceptance Retired', 'owner', false);" >/dev/null

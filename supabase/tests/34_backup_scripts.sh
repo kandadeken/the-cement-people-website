@@ -17,8 +17,9 @@
 #   D. A migration that finishes during the copy: the run fails.
 #   E. A migration that changes a table waits for the copy (lock timeout).
 #   F. A role outside Supabase's standard set and roles.sql: the run fails.
-#   G. A login with a password: the run fails (keeping passwords must be a
-#      deliberate decision).
+#   G. A login with a password hash (Supabase gives logins made by an emailed
+#      code a random one): the copy goes ahead, the hash is not copied, and
+#      the manifest counts it.
 #   H. Run as an administrator instead of tcp_backup: refused.
 #   I. Damaged copies are never passed: a missing, empty or changed file; and,
 #      with the manifest's fingerprints made to match so only the contents
@@ -128,10 +129,15 @@ q "create role tcp_rogue nologin;" >/dev/null
 grep -q "tcp_rogue" "$W/f.log" || fail "F2 $(cat "$W/f.log")"
 q "drop role tcp_rogue;" >/dev/null
 
-# ------------------------------------------------------------------ G. a login with a password
+# ------------------------------------------------------------------ G. a login with a password hash
+# Supabase gives a login made by an emailed code a random password nobody
+# knows. The copy goes ahead; the hash is never copied; the manifest counts it.
 q "update auth.users set encrypted_password = '\$2a\$10\$abcdefghijklmnopqrstuv' where id = '22222222-2222-2222-2222-222222222222';" >/dev/null
-! make_copy "$W/g" || fail "G1 a copy was made although a login has a password"
-grep -q "have a password" "$W/g.log" || fail "G2 $(cat "$W/g.log")"
+make_copy "$W/g" || fail "G1 $(cat "$W/g.log")"
+! grep -q 'abcdefghijklmnopqrstuv' "$W/g/logins.sql" || fail "G2 a password hash was copied"
+python3 -c "import json,sys; assert json.load(open(sys.argv[1]))['logins_password_hashes_left_out']==1" "$W/g/manifest.json" \
+  || fail "G3 the manifest should count the hash left out"
+check_copy "$W/g" || fail "G4 $(cat "$W/g.check.log")"
 q "update auth.users set encrypted_password = '' where id = '22222222-2222-2222-2222-222222222222';" >/dev/null
 
 # ------------------------------------------------------------------ H. as an administrator
