@@ -17,7 +17,9 @@ OLD="${DB}_before_backups"
 createdb "$OLD"
 "${P[@]}" -d "$OLD" -f "$HERE/tests/support/supabase_stub.sql" >/dev/null
 for m in "$HERE"/migrations/*.sql; do
-  [[ "$(basename "$m")" < "20261130120000" ]] && "${P[@]}" -d "$OLD" -f "$m" >/dev/null
+  # Every migration except the backups one (later migrations stay, so the
+  # two databases differ only by what the removal should undo).
+  [ "$(basename "$m")" != "20261130120000_backups_pr1.sql" ] && "${P[@]}" -d "$OLD" -f "$m" >/dev/null
 done
 "${P[@]}" -d "$OLD" -f "$HERE/seed.sql" >/dev/null
 "${P[@]}" -d "$OLD" -f "$HERE/tests/support/test_helpers.sql" >/dev/null
