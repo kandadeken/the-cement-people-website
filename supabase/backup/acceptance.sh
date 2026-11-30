@@ -51,12 +51,26 @@ start_project "$T/src" SRC
 S=(psql -X -q -t -A -v ON_ERROR_STOP=1 "$SRC_DB")
 LATEST=$(ls "$REPO/supabase/migrations" | tail -1 | cut -d_ -f1)
 
+# Staff logins made the way real ones are: an emailed code, no password.
+# (Supabase's admin "create user" gives a login a generated password, which
+# the backup would rightly refuse; tcp-test's invited login has none.)
 new_login() {  # email -> id
-  curl -sS -X POST "$SRC_API/auth/v1/admin/users" -H "apikey: $SRC_SERVICE" -H "Authorization: Bearer $SRC_SERVICE" \
-       -H "Content-Type: application/json" -d "{\"email\":\"$1\",\"email_confirm\":true}" \
-  | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])"
+  local id code
+  curl -sS -X DELETE "$SRC_MAIL/api/v1/messages" >/dev/null || true
+  curl -sS -X POST "$SRC_API/auth/v1/otp" -H "apikey: $SRC_ANON" -H "Content-Type: application/json" \
+       -d "{\"email\":\"$1\",\"create_user\":true}" >/dev/null
+  for _ in $(seq 1 40); do
+    id=$(curl -sS "$SRC_MAIL/api/v1/search?query=to:%22$1%22" | python3 -c "import json,sys; m=json.load(sys.stdin).get('messages') or [{}]; print(m[0].get('ID',''))")
+    [ -n "$id" ] && break; sleep 0.5
+  done
+  code=$(curl -sS "$SRC_MAIL/api/v1/message/$id" | python3 -c "import json,re,sys; print(re.findall(r'\b\d{6}\b', json.load(sys.stdin)['Text'])[0])")
+  curl -sS -X POST "$SRC_API/auth/v1/verify" -H "apikey: $SRC_ANON" -H "Content-Type: application/json" \
+       -d "{\"type\":\"email\",\"email\":\"$1\",\"token\":\"$code\"}" \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['user']['id'])"
 }
 OWNER=$(new_login owner@tcp.test); SALES=$(new_login sales@tcp.test); RETIRED=$(new_login retired@tcp.test)
+[ "$("${S[@]}" -c "select count(*) from auth.users where coalesce(encrypted_password, '') <> ''")" = 0 ] \
+  || fail "the sample logins should have no password"
 "${S[@]}" -c "insert into public.staff (user_id, full_name, role, active) values
   ('$OWNER', 'Acceptance Owner', 'owner', true), ('$SALES', 'Acceptance Sales', 'sales', true),
   ('$RETIRED', 'Acceptance Retired', 'owner', false);" >/dev/null

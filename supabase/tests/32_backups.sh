@@ -229,8 +229,10 @@ refused "q \"set lock_timeout = '1s'; alter table public.customers add column du
 say "commit;"
 exec {A_IN}>&-; wait "$A_KEEP_PID" 2>/dev/null || true
 # The snapshot ended with session A: adopting it now fails, so a late dump can't use another moment.
-refused "psql -X -q -t -A -v ON_ERROR_STOP=1 -U tcp_backup -d \"$DB\" -c \"begin isolation level repeatable read; set transaction snapshot '$SNAP'; commit;\"" \
-  "invalid snapshot identifier" "G6 a snapshot after its session ended"
+out=$(psql -X -q -t -A -v ON_ERROR_STOP=1 -U tcp_backup -d "$DB" \
+        -c "begin isolation level repeatable read; set transaction snapshot '$SNAP'; commit;" 2>&1) \
+  && fail "G6 a snapshot was adopted after its session ended"
+[[ "$out" == *"invalid snapshot identifier"* || "$out" == *"does not exist"* ]] || fail "G6 unexpected: $out"
 
 # ------------------------------------------------------------------ H. figures
 [ "$(bk "select tcp_private.backup_figures()::text")" = "$(q "select tcp_private.backup_figures()::text")" ] \

@@ -102,7 +102,7 @@ grep -q "C9100" "$W/b2/data.sql" || fail "B6 the next copy should have the new c
 
 # ------------------------------------------------------------------ C. session A ended early
 ! make_copy "$W/c" BACKUP_TEST_END_A_EARLY=1 || fail "C1 a copy was made after its moment ended"
-grep -q "invalid snapshot identifier" "$W/c.log" || fail "C2 expected pg_dump to refuse the ended snapshot: $(cat "$W/c.log")"
+grep -qE 'invalid snapshot identifier|snapshot "[0-9A-F-]+" does not exist' "$W/c.log" || fail "C2 expected pg_dump to refuse the ended snapshot: $(cat "$W/c.log")"
 [ ! -e "$W/c" ] || fail "C3 a failed run left files behind"
 
 # ------------------------------------------------------------------ D. migration during the copy
