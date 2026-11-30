@@ -408,9 +408,10 @@ STANDIN = r"""
   const webStatus = () => { const L = liveRel(), q = C().requests.find(r => r.status === "queued"), qr = q && C().releases.find(r => r.release_no === q.release_no);
     const warns = [], last = k => C().backups.filter(b => b.kind === k).sort((a, b) => (a.happened_at < b.happened_at) - (a.happened_at > b.happened_at))[0];
     const backups = {};
-    [["created", "No backup has been recorded yet", "The last backup failed", 8, "No backup in the last 8 days"],
-     ["verified", "No backup has been verified yet", "The last backup check failed", 8, "No backup verified in the last 8 days"],
-     ["restore_tested", "No restore test has been recorded yet", "The last restore test failed", 90, "No restore test in the last 90 days"]].forEach(([k, none, bad, days, old]) => {
+    [["created", "No backup copy has been made yet", "The last backup copy failed", 1, "No backup copy in the last day"],
+     ["verified", "No backup has been verified yet", "The last backup check failed", 1, "No verified backup in the last day"],
+     ["off_site", "No off-site copy has been recorded yet", "The last off-site copy failed", 8, "No off-site copy in the last 8 days"],
+     ["restore_tested", "No restore test has been recorded yet", "The last restore test failed", 95, "No restore test in the last 95 days"]].forEach(([k, none, bad, days, old]) => {
       const e = last(k); backups[k] = e ? {passed: e.passed, happened_at: e.happened_at, evidence: e.evidence} : null;
       if (!e) warns.push(none); else if (!e.passed) warns.push(bad); else if (Date.now() - new Date(e.happened_at) > days * 864e5) warns.push(old); });
     const n = C().notice, showing = n.is_on && (!n.ends_at || new Date(n.ends_at) > new Date());
@@ -494,6 +495,9 @@ STANDIN = r"""
         Object.assign(C().notice, {message: msg || C().notice.message, is_on: a.p_on, ends_at: a.p_on ? a.p_ends_at : null, set_at: stamp()}); }
       return webStatus(); }),
     recordBackup: a => net("recordBackup", () => { staffOnly("owner");
+      // As the database: copies and checks come from the backup job only.
+      if (!["off_site", "restore_tested"].includes(a.p_kind))
+        throw dbErr("Record an off-site copy or a restore test here (copies and their checks are recorded by the backup job)");
       if (!(a.p_evidence || "").trim()) throw dbErr("Describe the evidence: where the copy is, what was checked");
       if (!C().backups.some(b => b.request_id === a.p_request_id))
         C().backups.push({kind: a.p_kind, passed: a.p_passed, happened_at: a.p_happened_at, evidence: a.p_evidence.trim(), request_id: a.p_request_id});
@@ -3530,7 +3534,7 @@ def test_k01_catalogue_lists_every_product(browser):
     page.evaluate("location.hash = '#/'")
     page.wait_for_selector("#hWeb:not([hidden])")
     rows = page.text_content("#hWebRows")
-    assert "not yet published" not in rows and "No backup has been recorded yet" in rows
+    assert "not yet published" not in rows and "No backup copy has been made yet" in rows
     assert not errors
 
 
@@ -3730,23 +3734,37 @@ def test_k08_notice_and_backups(browser):
     page.click("#nOff")
     page.wait_for_function("document.querySelector('#nMsg2').textContent === 'Notice switched off.'")
     assert "No notice is on" in page.text_content("#nState")
-    # Backups: three states, each warned about until recorded.
+    # Backups: four states, each warned about until recorded. The owner can
+    # record only the off-site copy and the restore drill; copies and their
+    # checks come from the backup job.
     st = page.text_content("#bkStates")
-    assert st.count("Never") == 3 and "No restore test has been recorded yet" in st
+    assert st.count("Never") == 4 and "No restore test has been recorded yet" in st
+    assert "No backup copy has been made yet" in st and "No off-site copy has been recorded yet" in st
+    kinds = page.eval_on_selector_all("#bkKind option", "os => os.map(o => o.value)")
+    assert kinds == ["off_site", "restore_tested"]
+    assert "nobody can type those two by hand" in page.text_content("#webV")
     page.click("#bkSave")
     assert "Describe the evidence" in page.text_content("#bkErr")
-    page.fill("#bkEv", "Weekly copy tcp-2026-11-28.dump, on the owner's laptop")
+    page.fill("#bkEv", "TCP-Backups/2026-11-28 in the TCP Google Drive")
     page.click("#bkSave")
-    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup made: recorded (a record only')")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Off-site copy: recorded (a record only')")
     st = page.text_content("#bkStates")
-    assert "Passed" in st and "tcp-2026-11-28.dump" in st and "No backup has been recorded yet" not in st
-    page.select_option("#bkKind", "verified")
+    assert "Passed" in st and "TCP-Backups/2026-11-28" in st and "No off-site copy has been recorded yet" not in st
+    page.select_option("#bkKind", "restore_tested")
     page.check('input[name="bkok"][value="no"]')
     page.fill("#bkWhen", "2026-11-28T09:00")
-    page.fill("#bkEv", "Payments row count differed")
+    page.fill("#bkEv", "Drill stopped at step 4: sign-in link went to the wrong address")
     page.click("#bkSave")
-    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup verified: recorded')")
-    assert "The last backup check failed" in page.text_content("#bkStates")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Restore drill: recorded')")
+    assert "The last restore test failed" in page.text_content("#bkStates")
+    # A hand-made "verified" is refused, as the database refuses it.
+    page.evaluate("""() => { const o = document.createElement('option'); o.value = 'verified';
+                             o.textContent = 'verified'; document.querySelector('#bkKind').append(o); }""")
+    page.select_option("#bkKind", "verified")
+    page.check('input[name="bkok"][value="yes"]')
+    page.fill("#bkEv", "Typed by hand")
+    page.click("#bkSave")
+    page.wait_for_function("document.querySelector('#bkErr').textContent.includes('recorded by the backup job')")
     assert not errors
 
 

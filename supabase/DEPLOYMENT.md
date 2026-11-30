@@ -97,9 +97,12 @@ made on it is test data, numbered from TCP-INV-0001.
 
 ## 1. Create the Supabase project
 
-- Plan: **Pro** (about $25 a month) before any real record goes in. Pro
-  includes daily backups and is never paused. Development and testing can stay
-  on the throwaway database in `run-tests.sh` until then.
+- Plan: **Free**, like tcp-test (Daniel's decision, 30 November 2026): the
+  site should pay for itself before TCP pays for Pro. The Free plan makes **no
+  backups** and pauses a project after a week without use, so TCP's own backup
+  routine (below) is its only protection. Move to Pro (about $25 a month: daily
+  backups kept 7 days, 8 GB, no pausing) when any trigger in "When to move to
+  Pro" below is met.
 - Region: the closest one Supabase offers to Ghana, chosen when creating the
   project.
 - Owner account: the TCP Google Workspace account
@@ -212,16 +215,49 @@ by WhatsApp are a later decision, as they cost money.
 
 ## Backups and recovery
 
+The full design is "TCP Backup Routine (v1.4)". In short:
+
 | What | How |
 | --- | --- |
-| Daily backups | Included in Supabase Pro, kept for 7 days |
-| Point-in-time recovery | Optional Supabase add-on (restore to any minute). Worth turning on once money volumes justify the cost |
-| Our own copy | Once a week, a downloaded backup (`supabase db dump`) kept in the TCP Google Drive, so TCP never depends on a single company |
-| The design itself | Always rebuildable from this repository: the migration file recreates every table, rule and permission |
+| Copies | Twice a day (13:00 and 02:00 Accra time), by a GitHub Actions job in the **private** repository `tcp-backups`, using the scripts in `supabase/backup/` (see its README). Each copy is taken from one frozen moment, compressed, encrypted to two keys only Daniel holds, and kept for 90 days |
+| Checks | Every copy is restored into a throwaway local Supabase and checked: every figure, staff logins with their roles, and a real sign-in with an emailed code |
+| Records | The job records "created" and "verified" in the Back Office itself (Website tab, Backups). Nobody can type those by hand |
+| Off-site | Once a week Daniel saves the latest verified copy to the TCP Google Drive, in its own dated folder, and records it in the Back Office |
+| Restore drill | Every three months, into a temporary Supabase project, from a Google Drive copy decrypted with the **paper** key, ending with a real sign-in, an invoice and a payment. Recorded in the Back Office |
+| Warnings | Home warns when a copy or check fails or is more than a day old, the off-site copy is over 8 days old, the drill over 95 days, the database over 350 MB, stored copies over 350 MB, or copies used over 2 GB of bandwidth in 30 days |
+| Point-in-time recovery | Needs Pro plus about $100 a month: not now |
+| The design itself | Always rebuildable from this repository: the migrations recreate every table, rule and permission; `supabase/roles.sql` recreates TCP's own database role |
 
-**Recovery drill:** before real use, restore a backup into a fresh project once
-and check the records and totals match. A backup that has never been restored
-is not yet a backup.
+**Setting it up (each step only with Daniel's approval):**
+
+1. The migration `20261130120000_backups_pr1.sql` creates the `tcp_backup`
+   role **without a password** (merging deploys it to tcp-test).
+2. Daniel sets its password in the SQL editor:
+   `alter role tcp_backup password '<a long random password>';`
+   and keeps it only in the password manager and in the private repository's
+   secret `TCP_TEST_BACKUP_DB_URL` (the **session pooler** address from
+   Connect, port 5432, with the user written `tcp_backup.<project-ref>`).
+3. Daniel makes the two age keys (`age-keygen`), prints the paper key twice
+   and keeps the copies in two places, and puts the two **public** halves in
+   the repository variable `AGE_RECIPIENTS`.
+4. Copy `supabase/backup/tcp-backups-workflow.example.yml` to
+   `tcp-backups/.github/workflows/backup.yml`, run it once by hand, and check
+   the Back Office shows "created" and "verified".
+5. Run it against tcp-test for a week; then the first restore drill, before
+   production holds real records.
+
+**If the backup password leaks:** someone could read the data but not change
+it. Change it (step 2 again) and update the secret.
+
+**If the everyday computer is lost:** the paper key opens every copy. Make a
+new everyday key and replace its public half in `AGE_RECIPIENTS`.
+
+### When to move to Pro
+
+Reconsider Pro when any of these is true: the database passes 350 MB; Supabase's
+usage page shows over 3 GB of bandwidth in a month; the site's monthly income
+comfortably covers $25; losing half a day of orders would cost TCP more than
+$25 a month. Moving is a plan change in the dashboard; the routine keeps running.
 
 ## Rollback
 

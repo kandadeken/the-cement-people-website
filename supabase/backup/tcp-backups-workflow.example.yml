@@ -1,0 +1,108 @@
+# =============================================================================
+# THE SCHEDULED BACKUP JOB, for the PRIVATE repository "tcp-backups".
+#
+# This file does nothing here (GitHub only runs workflows in .github/workflows
+# of the repository they are in). It is kept in the website repository so it
+# is reviewed with the scripts it calls. When Daniel approves step 4 of the
+# backup routine, it is copied to tcp-backups/.github/workflows/backup.yml.
+#
+# What it needs in tcp-backups (Settings -> Secrets and variables -> Actions),
+# all typed by Daniel; Claude never sees them:
+#   secret   TCP_TEST_BACKUP_DB_URL  tcp_backup's session-pooler address with
+#                                    the password Daniel set, e.g.
+#                                    postgresql://tcp_backup.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
+#   variable AGE_RECIPIENTS          the PUBLIC halves of the two age keys
+#                                    (everyday and paper), space-separated
+#
+# Times: 13:00 and 02:00 Accra time (Accra is on UTC all year).
+# Copies are kept for 90 days; if stored copies pass 350 MB, the 13:00 copy
+# is kept for 14 days instead (TCP Backup Routine, section 3, step 3).
+# If any step fails, GitHub emails the repository owner, and Home turns red.
+# =============================================================================
+name: Backup tcp-test
+
+on:
+  schedule:
+    - cron: "0 13 * * *"
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read     # to add up the space stored copies use
+
+concurrency:
+  group: backup-tcp-test
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.schedule == '0 13 * * *' && '1300' || '0200' }}
+      PROJECT_LABEL: tcp-test
+      STATE_DIR: ${{ runner.temp }}/state
+      OUT_DIR: ${{ runner.temp }}/out
+      TARGET_DIR: ${{ runner.temp }}/target
+    steps:
+      # The scripts come from the public website repository's main branch:
+      # the same files that were reviewed and tested there.
+      - name: Check out the backup scripts
+        uses: actions/checkout@v4
+        with:
+          repository: kandadeken/the-cement-people-website
+          ref: main
+          path: site
+
+      - name: Install pg_dump 17 and age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common age
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Install the Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.1
+
+      - name: Space used by stored copies, and how long to keep this one
+        id: space
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bytes=$(gh api "repos/${{ github.repository }}/actions/artifacts" --paginate \
+                    --jq '[.artifacts[] | select(.expired | not) | .size_in_bytes] | add // 0' | paste -sd+ - | bc)
+          echo "stored=$bytes" >> "$GITHUB_OUTPUT"
+          days=90
+          if [ "${{ github.event.schedule }}" = "0 13 * * *" ] && [ "$bytes" -gt $((350 * 1024 * 1024)) ]; then days=14; fi
+          echo "days=$days" >> "$GITHUB_OUTPUT"
+
+      - name: Make, encrypt and check the copy
+        env:
+          SOURCE_DB_URL: ${{ secrets.TCP_TEST_BACKUP_DB_URL }}
+          AGE_RECIPIENTS: ${{ vars.AGE_RECIPIENTS }}
+        run: |
+          export EXPECT_MIGRATION="$(ls site/supabase/migrations | tail -1 | cut -d_ -f1)"
+          bash site/supabase/backup/run-scheduled.sh make
+
+      - name: Store the encrypted copy
+        id: store
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcp-test-${{ env.RUN_ID }}
+          path: ${{ env.OUT_DIR }}
+          retention-days: ${{ steps.space.outputs.days }}
+          if-no-files-found: error
+          compression-level: 0   # already compressed and encrypted
+
+      # Always runs, so a failure is recorded in the Back Office too.
+      - name: Record the result in the Back Office
+        if: always()
+        env:
+          SOURCE_DB_URL: ${{ secrets.TCP_TEST_BACKUP_DB_URL }}
+          UPLOAD_OK: ${{ steps.store.outcome == 'success' }}
+          STORED_BYTES: ${{ steps.space.outputs.stored }}
+        run: bash site/supabase/backup/run-scheduled.sh record

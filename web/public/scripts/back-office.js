@@ -2401,8 +2401,8 @@ async function saveNotice(on,btn){
 $("#nOn").addEventListener("click",()=>saveNotice(true,$("#nOn")));
 $("#nOff").addEventListener("click",()=>saveNotice(false,$("#nOff")));
 
-// ---- Backups: created, verified, restore-tested (design section 7) ----
-const BK={created:"Backup made",verified:"Backup verified",restore_tested:"Restore tested"};
+// ---- Backups: made and verified by the backup job; off-site and restore drill by the owner ----
+const BK={created:"Backup copy made",verified:"Backup verified",off_site:"Off-site copy",restore_tested:"Restore drill"};
 function renderBackups(){
   const b=WEB.backups||{};
   $("#bkStates").innerHTML=Object.keys(BK).map(k=>{const e=b[k];
