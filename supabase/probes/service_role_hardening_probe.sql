@@ -1,7 +1,8 @@
 -- =============================================================================
 -- Rolled-back probe of the service_role hardening on a real Supabase project
 --
--- In ONE transaction: records what service_role and everyone else may do,
+-- In ONE transaction: records what service_role (on tables, views and
+-- sequences) and everyone else may do,
 -- applies the migration (pasted in place of the @@MIGRATION@@ line), checks
 -- again, then ENDS WITH AN ERROR listing the results, so everything is
 -- undone. Nothing is left behind; the error message is the result.
@@ -40,8 +41,19 @@ create function pg_temp.service_role_objects() returns text language sql as $f$
                                  || case when current_setting('server_version_num')::int >= 170000 then array['MAINTAIN'] else '{}'::text[] end) p
                   where c.relkind <> 'S' and has_table_privilege('service_role', c.oid, p))
 $f$;
+-- Sequences separately (USAGE, SELECT, UPDATE are a sequence's rights).
+create function pg_temp.service_role_sequences() returns text language sql as $f$
+  select coalesce(string_agg(format('%s.%s', n.nspname, c.relname), ' ' order by 1), '')
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname in ('public','tcp_private') and c.relkind = 'S'
+     and (has_sequence_privilege('service_role', c.oid, 'USAGE') or has_sequence_privilege('service_role', c.oid, 'SELECT')
+          or has_sequence_privilege('service_role', c.oid, 'UPDATE'))
+$f$;
 create temp table probe_before as
-  select pg_temp.others_fingerprint() as others, pg_temp.service_role_objects() as sr;
+  select pg_temp.others_fingerprint() as others, pg_temp.service_role_objects() as sr,
+         pg_temp.service_role_sequences() as seqs,
+         (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+           where n.nspname in ('public','tcp_private') and c.relkind = 'S') as n_seqs;
 
 -- @@MIGRATION@@
 
@@ -58,6 +70,8 @@ begin
   n_before := coalesce(array_length(string_to_array(nullif(b.sr, ''), ' '), 1), 0);
   after_sr := pg_temp.service_role_objects();
   if after_sr = '' then passed := passed + 1; else bad := bad || format('[service_role still holds rights on: %s] ', after_sr); end if;
+  if pg_temp.service_role_sequences() = '' then passed := passed + 1;
+  else bad := bad || format('[service_role still holds rights on sequences: %s] ', pg_temp.service_role_sequences()); end if;
   if pg_temp.others_fingerprint() = b.others then passed := passed + 1;
   else bad := bad || '[the public, staff or backup rights changed] '; end if;
 
@@ -90,9 +104,11 @@ begin
      and not has_table_privilege('service_role', 'public.probe_future', 'SELECT') then passed := passed + 1;
   else bad := bad || '[a new table gave service_role rights] '; end if;
 
-  raise exception 'PROBE RESULT (everything is undone): % checks passed%. service_role held rights on % TCP objects before, on % after. Before: %',
+  raise exception 'PROBE RESULT (everything is undone): % checks passed%. service_role held rights on % TCP tables/views before, on % after; on % of % sequences before (%), on 0 after. Before: %',
     passed, case when bad = '' then ', all passed' else '; FAILED: ' || bad end,
-    n_before, coalesce(array_length(string_to_array(nullif(after_sr, ''), ' '), 1), 0), b.sr;
+    n_before, coalesce(array_length(string_to_array(nullif(after_sr, ''), ' '), 1), 0),
+    coalesce(array_length(string_to_array(nullif(b.seqs, ''), ' '), 1), 0), b.n_seqs,
+    case when b.seqs = '' then 'none' else b.seqs end, b.sr;
 end;
 $probe$;
 

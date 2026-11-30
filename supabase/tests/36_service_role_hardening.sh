@@ -11,7 +11,8 @@
 #      "replica" mode a restore uses gets past it.
 #   E. Nothing else moved: the public, staff and the backup role keep exactly
 #      the rights they had (the other tests check what they can do).
-#   F. The prepared removal takes the new guards away and keeps the old ones.
+#   F. The prepared removal takes the new guards away, keeps exactly the
+#      eleven that existed before, and puts the default grants back.
 # =============================================================================
 set -euo pipefail
 DB="${TCP_TEST_DB:?run this through run-tests.sh}"
@@ -91,8 +92,18 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$DB" -f "$HERE/rollback/20261201120000_service
 [ -z "$(q "select proname from pg_proc where proname = 'guard_no_truncate'")" ] || fail "F2 the guard function is still there"
 [ "$(q "select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relname = 'invoices' and (t.tgtype & 32) <> 0")" = "0" ] \
   || fail "F3 invoices still has a guard against emptying"
-[ "$(q "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'audit_log'
-          and exists (select 1 from pg_trigger t where t.tgrelid = c.oid and (t.tgtype & 32) <> 0)")" = "1" ] \
-  || fail "F4 the removal must keep the guards that existed before (audit log)"
+# Exactly the eleven guards that existed before the migration remain.
+ORIGINAL="public.audit_log public.backup_events public.catalogue_draft_edits public.catalogue_releases public.credit_note_cancellations public.credit_note_lines public.credit_notes public.price_changes public.site_notice_changes tcp_private.feature_switch_changes tcp_private.feature_switches"
+guarded=$(q "select string_agg(format('%I.%I', n.nspname, c.relname), ' ' order by n.nspname, c.relname)
+               from pg_class c join pg_namespace n on n.oid = c.relnamespace
+              where n.nspname in ('public', 'tcp_private') and c.relkind in ('r', 'p')
+                and exists (select 1 from pg_trigger t where t.tgrelid = c.oid and (t.tgtype & 32) <> 0)")
+[ "$guarded" = "$ORIGINAL" ] || fail "F4 after the removal, the guarded tables should be exactly the original eleven: $guarded"
+# The default grants are as they were: service_role back in postgres's defaults for public.
+[ "$(q "select string_agg(distinct d.defaclobjtype::text, '' order by d.defaclobjtype::text)
+          from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace, aclexplode(d.defaclacl) a
+         where n.nspname = 'public' and d.defaclrole = 'postgres'::regrole and a.grantee = 'service_role'::regrole
+           and a.privilege_type in ('SELECT', 'USAGE', 'EXECUTE') ")" = "Sfr" ] \
+  || fail "F5 the removal should put service_role back into the default grants for tables, sequences and functions"
 
 echo "service_role hardening: all checks passed"

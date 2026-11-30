@@ -23,9 +23,13 @@
 --   3. Adds a guard against emptying (TRUNCATE) to every TCP table that did
 --      not have one yet: 15 tables. Eleven already had one (audit log,
 --      credit notes, backups, catalogue records, feature switches). This
---      stops even the database owner emptying them by mistake; the only way
---      past it is the deliberate "session_replication_role = replica" a
---      restore uses.
+--      blocks ordinary emptying, by anyone, including the database owner by
+--      mistake. It is not a barrier against deliberate database
+--      administration: the "session_replication_role = replica" a restore
+--      uses gets past it, and an administrator can still drop a table.
+--      Privileged administration stays privileged; the service-role key and
+--      the database password must still be kept out of the website and of
+--      everyday work.
 --
 -- Nothing else changes: no rights for the public, staff or the backup role,
 -- no function, no data.
