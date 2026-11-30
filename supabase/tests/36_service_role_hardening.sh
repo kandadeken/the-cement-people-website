@@ -64,8 +64,16 @@ q "drop function public.tcp_future_fn(); drop sequence public.tcp_future_seq; dr
 missing=$(q "select coalesce(string_agg(format('%I.%I', n.nspname, c.relname), ' '), '')
                from pg_class c join pg_namespace n on n.oid = c.relnamespace
               where n.nspname in ('public', 'tcp_private') and c.relkind in ('r', 'p')
-                and not exists (select 1 from pg_trigger t where t.tgrelid = c.oid and (t.tgtype & 32) <> 0 and t.tgenabled <> 'D')")
+                -- O = fires in ordinary operation, A = always. A replica-only (R)
+                -- or disabled (D) trigger would not protect ordinary use.
+                and not exists (select 1 from pg_trigger t where t.tgrelid = c.oid and (t.tgtype & 32) <> 0
+                                  and t.tgenabled in ('O', 'A'))")
 [ -z "$missing" ] || fail "D1 tables without a guard against emptying: $missing"
+# The guards this migration creates fire in ordinary operation.
+[ "$(q "select string_agg(distinct tgenabled::text, ',') from pg_trigger where tgname like '%_no_truncate'
+         and tgfoid = 'tcp_private.guard_no_truncate()'::regprocedure")" = "O" ] || fail "D1b the new guards must be ordinary (O) triggers"
+[ "$(q "select count(*) from pg_trigger where tgfoid = 'tcp_private.guard_no_truncate()'::regprocedure")" = "15" ] \
+  || fail "D1c the migration should create exactly 15 guards"
 for t in public.invoices public.payments public.invoice_lines public.invoice_notes public.customers public.staff \
          public.products tcp_private.number_counters; do
   refused "truncate $t cascade" "cannot be emptied all at once" "D2 the owner emptying $t"
