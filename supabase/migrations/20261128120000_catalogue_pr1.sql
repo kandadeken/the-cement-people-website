@@ -132,8 +132,9 @@ comment on view public.public_catalogue is
   'Kept until pull request 2 replaces it with release_for_build. Listed products only, prices only where shown.';
 grant select on public.public_catalogue to anon, authenticated;
 
--- Fill the new fields from products.json (21 November 2026 copy, still the
--- website's file today). Order is the website's order.
+-- Fill the new fields from products.json (the website's file, with the
+-- 20 mm rods of PR #46 first in each rods tab). Order is the website's order.
+-- Products a database doesn't have are simply skipped.
 select set_config('tcp.catalogue_confirm', 'on', false);
 update public.products p
    set sort_order = v.sort_order, image_path = v.image_path,
@@ -143,12 +144,14 @@ update public.products p
     ('c2', 20, '/images/products/supacem-42-5.webp', 'Supacem Supa Power 42.5R bag, kraft brown with black panel', null),
     ('c3', 30, '/images/products/dzata-42-5.webp', 'Dzata 42.5R bag, kraft brown with black and white lion panel', null),
     ('c4', 40, '/images/products/ghacem-waterproof-42-5.webp', 'Ghacem Super Strong Waterproof 42.5N bag, black and yellow panel with blue waves', null),
+    ('i7', 5, null, null, '20 mm'),
     ('i1', 10, null, null, '16 mm'),
     ('i2', 20, null, null, '14 mm'),
     ('i3', 30, null, null, '12 mm'),
     ('i4', 40, null, null, '11.5 mm'),
     ('i5', 50, null, null, '10 mm'),
     ('i6', 60, null, null, '8 mm'),
+    ('j7', 5, null, null, '20 mm'),
     ('j1', 10, null, null, '16 mm'),
     ('j2', 20, null, null, '14 mm'),
     ('j3', 30, null, null, '12 mm'),
