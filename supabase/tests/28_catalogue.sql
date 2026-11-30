@@ -190,7 +190,7 @@ select tcp_test.fails($$select public.draft_category_change(2, 'listed', 'false'
 select tcp_test.fails($$select public.publish_release('x', gen_random_uuid())$$, 'sales role cannot');
 select tcp_test.fails($$select public.bring_back_release(1, 'x', gen_random_uuid())$$, 'sales role cannot');
 select tcp_test.fails($$select public.set_site_notice(true, 'x', null, gen_random_uuid())$$, 'sales role cannot');
-select tcp_test.fails($$select public.record_backup_event('created', true, now(), 'x', gen_random_uuid())$$, 'sales role cannot');
+select tcp_test.fails($$select public.record_backup_event('off_site', true, now(), 'x', gen_random_uuid())$$, 'sales role cannot');
 reset role;
 set request.jwt.claim.sub = :finance;
 set role authenticated;
@@ -365,25 +365,29 @@ select tcp_test.ok((select count(*) from public.site_notice_changes) = 3, 'I6 ev
 select tcp_test.fails($$update public.site_notice_changes set message = 'x'$$, 'permanent record');
 
 -- ============================================================ J. backups
+-- Updated by backups pull request 1: the owner now records only the weekly
+-- off-site copy and the restore drill; copies and their checks come from the
+-- backup job (record_backup_run, tested in 32_backups.sql).
 set request.jwt.claim.sub = :owner;
 set role authenticated;
-select tcp_test.ok(jsonb_array_length(public.website_status() -> 'backup_warnings') = 3, 'J1 nothing recorded: three warnings');
-select tcp_test.fails($$select public.record_backup_event('copied', true, now(), 'x', gen_random_uuid())$$, 'created, verified or restore-tested');
-select tcp_test.fails($$select public.record_backup_event('created', true, now() + interval '1 day', 'x', gen_random_uuid())$$, 'not in the future');
-select tcp_test.fails($$select public.record_backup_event('created', true, now(), ' ', gen_random_uuid())$$, 'Describe the evidence');
-select public.record_backup_event('created', true, now() - interval '10 days', 'Weekly copy, tcp-backup-2026-11-18.dump', gen_random_uuid());
-select public.record_backup_event('verified', false, now(), 'Row counts differed on payments', gen_random_uuid());
+select tcp_test.ok(jsonb_array_length(public.website_status() -> 'backup_warnings') = 4, 'J1 nothing recorded: four warnings');
+select tcp_test.fails($$select public.record_backup_event('copied', true, now(), 'x', gen_random_uuid())$$, 'Record an off-site copy or a restore test');
+select tcp_test.fails($$select public.record_backup_event('created', true, now(), 'x', gen_random_uuid())$$, 'recorded by the backup job');
+select tcp_test.fails($$select public.record_backup_event('verified', true, now(), 'x', gen_random_uuid())$$, 'recorded by the backup job');
+select tcp_test.fails($$select public.record_backup_event('off_site', true, now() + interval '1 day', 'x', gen_random_uuid())$$, 'not in the future');
+select tcp_test.fails($$select public.record_backup_event('off_site', true, now(), ' ', gen_random_uuid())$$, 'Describe the evidence');
+select public.record_backup_event('off_site', true, now() - interval '10 days', 'TCP-Backups/2026-11-20 in Google Drive', gen_random_uuid());
 select public.record_backup_event('restore_tested', true, now() - interval '100 days', 'Drill passed, all nine steps', gen_random_uuid());
 select public.website_status() -> 'backup_warnings' as w \gset
 reset role;
-select tcp_test.ok(:'w'::jsonb = '["No backup in the last 8 days", "The last backup check failed", "No restore test in the last 90 days"]',
+select tcp_test.ok(:'w'::jsonb = '["No backup copy has been made yet", "No backup has been verified yet", "No off-site copy in the last 8 days", "No restore test in the last 95 days"]',
                    'J2 each state warned about on its own');
 set request.jwt.claim.sub = :owner;
 set role authenticated;
-select public.record_backup_event('created', true, now(), 'Weekly copy', gen_random_uuid());
-select public.record_backup_event('verified', true, now(), 'Counts and totals match', gen_random_uuid());
+select public.record_backup_event('off_site', true, now(), 'TCP-Backups/2026-11-30 in Google Drive', gen_random_uuid());
 select public.record_backup_event('restore_tested', true, now(), 'Drill passed', gen_random_uuid());
-select tcp_test.ok(jsonb_array_length(public.website_status() -> 'backup_warnings') = 0, 'J3 all current: no warnings');
+select tcp_test.ok(public.website_status() -> 'backup_warnings' = '["No backup copy has been made yet", "No backup has been verified yet"]',
+                   'J3 the owner''s records current: only the job''s two remain');
 reset role;
 select tcp_test.fails($$delete from public.backup_events$$, 'permanent record');
 

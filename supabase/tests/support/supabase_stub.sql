@@ -5,7 +5,7 @@
 -- does not, so the tests create small stand-ins first:
 --   - the three web roles: anon (not logged in), authenticated (logged in),
 --     service_role (the server, which skips row-level security)
---   - the auth schema with a users table
+--   - the auth schema with a users table and an identities table
 --   - auth.uid(), which in Supabase returns the logged-in user's id from their
 --     login token. Here the tests set that id with:
 --       set request.jwt.claim.sub = '<uuid>';
@@ -32,6 +32,16 @@ grant usage on schema public to anon, authenticated, service_role;
 create table if not exists auth.users (
   id     uuid primary key,
   email  text
+);
+
+-- Email identities (one per login that signs in with an email code).
+-- Only the columns TCP's backup checks read.
+create table if not exists auth.identities (
+  id            uuid primary key,
+  user_id       uuid not null references auth.users (id),
+  provider      text not null,
+  provider_id   text not null,
+  identity_data jsonb not null default '{}'
 );
 
 create or replace function auth.uid()

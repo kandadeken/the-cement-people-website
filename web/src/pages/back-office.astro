@@ -431,13 +431,13 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       </div>
       <div class="dk-card">
         <h2>Backups</h2>
-        <p class="dk-help dk-soon">These are records, not backups. This screen does not make, copy or check a backup: it records that one was made, checked or restore-tested elsewhere (see DEPLOYMENT.md), with the evidence, so Home can warn when one is overdue.</p>
+        <p class="dk-help dk-soon">These are records, not backups. Copies are made and checked by the backup job (twice a day, once it is set up), which records them here itself; nobody can type those two by hand. You record the weekly off-site copy and the restore drill. Home warns when anything is missing, failed or overdue (see DEPLOYMENT.md).</p>
         <div id="bkStates" class="dk-list"></div>
         <div id="bkEdit" hidden>
-          <h3>Record a backup made or checked elsewhere</h3>
+          <h3>Record an off-site copy or a restore drill</h3>
           <div class="dk-grid">
             <div><label for="bkKind">What happened</label>
-              <select id="bkKind"><option value="created">A backup copy was made</option><option value="verified">A copy was checked (verified)</option><option value="restore_tested">A restore test was done</option></select></div>
+              <select id="bkKind"><option value="off_site">The weekly copy was saved off-site (Google Drive)</option><option value="restore_tested">A restore drill was done</option></select></div>
             <div><label for="bkWhen">When</label><input id="bkWhen" type="datetime-local"></div>
           </div>
           <fieldset class="dk-methods"><legend>Result</legend>

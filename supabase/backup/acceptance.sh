@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Backup acceptance test on REAL (local, throwaway) Supabase, as run by the
+# "Backup acceptance" GitHub workflow. (TCP Backup Routine v1.4, section 8.)
+#
+# Two local Supabase projects are started on the GitHub machine, with
+# Supabase's own CLI and images; nothing touches tcp-test or production, and
+# no real email is sent (Supabase's local test mailbox catches it).
+#   SOURCE  TCP's migrations and starting price list, three staff logins
+#           (owner, sales, retired), a customer, an issued invoice and a
+#           payment. The tcp_backup role gets a throwaway local password.
+#   TARGET  an empty Supabase project, on other ports, started fresh by each
+#           run (exactly as the scheduled job does).
+#
+# Steps:
+#   1. The real tcp_backup account on real Supabase: sees every row of the
+#      protected tables; may not insert, change, delete or create; may record
+#      through record_backup_run only in a read-write transaction.
+#   2. run-scheduled.sh (what the twice-daily job runs) with the copy damaged
+#      on purpose before its check: recorded as a failed check; Home warns.
+#   3. A good run: make-copy.sh as tcp_backup, encrypt to two keys, restore
+#      into a fresh empty local Supabase (check-copy.sh), sign in as each
+#      active staff member with an emailed code (signin-test.sh).
+#   4. A copy that could not be stored is recorded as a failed copy.
+#   5. The good run recorded: "created" and "verified"; no copy warnings.
+#   6. The second ("paper") key alone decrypts every stored file to the
+#      fingerprint in the manifest; a stranger's key can't; the readable
+#      manifest holds no names or emails.
+#   7. Sizes, raw and compressed, for the storage estimate.
+# Needs: supabase CLI, docker, psql/pg_dump 17, age, python3, curl.
+# =============================================================================
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+T="$(mktemp -d)"
+LOCAL_PW="local-acceptance-only"
+SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+step() { echo; echo "=== $*"; }
+fail() { echo "ACCEPTANCE FAILED: $*"; exit 1; }
+cleanup() {
+  (cd "$T/src" 2>/dev/null && supabase stop --no-backup >/dev/null 2>&1) || true
+}
+trap cleanup EXIT
+
+# shellcheck disable=SC1091
+source "$REPO/supabase/backup/lib-local-supabase.sh"
+
+# ---------------------------------------------------------------- SOURCE
+step "Starting the SOURCE Supabase (TCP's migrations and seed)"
+make_project "$T/src" tcp-src yes 543
+start_project "$T/src" SRC
+S=(psql -X -q -t -A -v ON_ERROR_STOP=1 "$SRC_DB")
+LATEST=$(ls "$REPO/supabase/migrations" | tail -1 | cut -d_ -f1)
+
+new_login() {  # email -> id
+  curl -sS -X POST "$SRC_API/auth/v1/admin/users" -H "apikey: $SRC_SERVICE" -H "Authorization: Bearer $SRC_SERVICE" \
+       -H "Content-Type: application/json" -d "{\"email\":\"$1\",\"email_confirm\":true}" \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])"
+}
+OWNER=$(new_login owner@tcp.test); SALES=$(new_login sales@tcp.test); RETIRED=$(new_login retired@tcp.test)
+"${S[@]}" -c "insert into public.staff (user_id, full_name, role, active) values
+  ('$OWNER', 'Acceptance Owner', 'owner', true), ('$SALES', 'Acceptance Sales', 'sales', true),
+  ('$RETIRED', 'Acceptance Retired', 'owner', false);" >/dev/null
+"${S[@]}" -c "set request.jwt.claim.sub = '$OWNER'; set role authenticated;" -c "
+  do \$\$ declare c bigint; i bigint; begin
+    c := (public.create_customer('0241234567', 'Acceptance Customer')).id;
+    i := public.save_draft_invoice(null, c, 'Kasoa', null, null, null, 'Acceptance invoice',
+           '[{\"kind\":\"product\",\"product_id\":3,\"quantity\":10}]'::jsonb, gen_random_uuid());
+    perform public.issue_invoice(i);
+    perform public.record_payment(p_invoice_id => i, p_amount => 100, p_method => 'cash', p_paid_on => current_date,
+                                  p_request_id => gen_random_uuid());
+  end \$\$;" >/dev/null || fail "could not create the sample invoice"
+"${S[@]}" -c "alter role tcp_backup password '$LOCAL_PW';" >/dev/null   # throwaway, local only
+BK_URL=$(python3 -c "import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); print(p._replace(netloc=f'tcp_backup:{sys.argv[2]}@{p.hostname}:{p.port}').geturl())" "$SRC_DB" "$LOCAL_PW")
+B=(psql -X -q -t -A -v ON_ERROR_STOP=1 "$BK_URL")
+
+# ---------------------------------------------------------------- 1. the real account
+step "1. tcp_backup on real Supabase"
+[ "$("${B[@]}" -c "select current_user || ' ' || current_setting('default_transaction_read_only')")" = "tcp_backup on" ] \
+  || fail "1a tcp_backup should sign in read-only"
+for t in public.staff public.invoices public.payments public.customers public.audit_log auth.users auth.identities; do
+  [ "$("${B[@]}" -c "set row_security = off; select count(*) from $t")" = "$("${S[@]}" -c "select count(*) from $t")" ] \
+    || fail "1b tcp_backup does not see every row of $t"
+done
+for stmt in "insert into public.customers (code, name) values ('X1', 'x')" "update public.payments set amount = amount" \
+            "delete from public.staff" "truncate public.audit_log" "create table public.x (a int)" \
+            "update auth.users set email = email"; do
+  out=$("${B[@]}" -c "begin read write; $stmt; commit;" 2>&1) && fail "1c allowed: $stmt"
+  [[ "$out" == *"permission denied"* || "$out" == *"must be owner"* ]] || fail "1c $stmt refused oddly: $out"
+done
+echo "tcp_backup: reads everything, writes nothing (checked on real Supabase)"
+
+# ---------------------------------------------------------------- 2-5. scheduled runs
+age-keygen -o "$T/everyday.key" 2>/dev/null; age-keygen -o "$T/paper.key" 2>/dev/null
+export AGE_RECIPIENTS="$(age-keygen -y "$T/everyday.key") $(age-keygen -y "$T/paper.key")"
+export SOURCE_DB_URL="$BK_URL" PROJECT_LABEL=acceptance EXPECT_MIGRATION="$LATEST"
+RUNP="acc-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+scheduled() {  # name make|record [env...]
+  local name="$1" part="$2"; shift 2
+  env "$@" RUN_ID="$RUNP-$name" STATE_DIR="$T/$name/state" OUT_DIR="$T/$name/out" TARGET_DIR="$T/$name/target" \
+    bash "$REPO/supabase/backup/run-scheduled.sh" "$part"
+}
+home() { "${S[@]}" -c "set request.jwt.claim.sub = '$OWNER'; set role authenticated;" -c "select public.website_status() ->> 'backup_warnings'"; }
+
+step "2. a run whose check fails is recorded as failed"
+! scheduled broken make BACKUP_TEST_BREAK_COPY=1 || fail "2a a damaged copy passed its checks"
+! scheduled broken record UPLOAD_OK=true || fail "2b a failed check was recorded as passed"
+[[ "$(home)" == *"The last backup check failed"* ]] || fail "2c Home does not show the failed check: $(home)"
+
+step "3. a good run: copy, encrypt, restore, check, sign in"
+scheduled good make || fail "3a the good run failed"
+python3 -c "import json,sys; c=json.load(open(sys.argv[1]))['checks']['checks']; assert c and all(c.values()), c; print(c)" \
+  "$T/good/state/result.json" || fail "3b not every check passed"
+
+step "4. a copy that could not be stored is not 'created'"
+cp -r "$T/good" "$T/noupload"
+! scheduled noupload record UPLOAD_OK=false || fail "4a recorded as created without being stored"
+[[ "$(home)" == *"The last backup copy failed"* ]] || fail "4b Home does not show the failed copy: $(home)"
+
+step "5. the good run recorded"
+scheduled good record UPLOAD_OK=true STORED_BYTES=123456 || fail "5a recording the good run"
+W=$(home)
+[[ "$W" != *"backup copy"* && "$W" != *"check failed"* && "$W" != *"verified"* ]] || fail "5b Home still warns about copies: $W"
+[ "$("${S[@]}" -c "select string_agg(kind || ':' || passed, ' ' order by kind) from public.backup_events where run_id = '$RUNP-good'")" \
+  = "created:true verified:true" ] || fail "5c the good run's records"
+echo "Home's backup warnings now: $W"
+
+# ---------------------------------------------------------------- 6. encryption
+step "6. the paper key alone decrypts the stored copy"
+for f in schema.sql data.sql logins.sql; do
+  want=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['files'][sys.argv[2]]['sha256'])" "$T/good/out/manifest.json" "$f")
+  got=$(age -d -i "$T/paper.key" "$T/good/out/$f.gz.age" | gunzip | sha256sum | cut -d' ' -f1)
+  [ "$got" = "$want" ] || fail "6a $f did not decrypt to the file the manifest lists"
+done
+! age -d -i <(age-keygen 2>/dev/null) "$T/good/out/data.sql.gz.age" >/dev/null 2>&1 || fail "6b a stranger's key decrypted a copy"
+! grep -qi "acceptance customer\|@tcp.test" "$T/good/out/manifest.json" || fail "6c the readable manifest holds a name or an email"
+echo "the paper key alone decrypts every file; a stranger's key does not; the manifest holds no names or emails"
+
+# ---------------------------------------------------------------- 7. sizes
+step "7. sizes"
+{
+  echo "### Backup acceptance"
+  echo
+  echo "| File | Bytes | Compressed and encrypted |"
+  echo "|---|---|---|"
+  for f in schema.sql data.sql logins.sql; do
+    echo "| $f | $(stat -c %s "$T/good/state/copy/$f") | $(stat -c %s "$T/good/out/$f.gz.age") |"
+  done
+  echo
+  echo "Checks: \`$(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))['checks']['checks'], sort_keys=True))" "$T/good/state/result.json")\`"
+} | tee -a "$SUMMARY"
+echo; echo "ACCEPTANCE PASSED"
