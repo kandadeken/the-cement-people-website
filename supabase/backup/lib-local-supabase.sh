@@ -35,6 +35,8 @@ for t in ("magic_link", "confirmation"):
     s += f'\n[auth.email.template.{t}]\nsubject = "Your TCP sign-in code"\ncontent_path = "./supabase/templates/code.html"\n'
 open(p, "w").write(s)
 PY
+  mkdir -p "$1/supabase/migrations"
+  mkdir -p "$1/supabase/migrations"
   if [ "$3" = yes ]; then
     cp "$TCP_REPO"/supabase/migrations/*.sql "$1/supabase/migrations/"
     cp "$TCP_REPO/supabase/seed.sql" "$1/supabase/seed.sql"
