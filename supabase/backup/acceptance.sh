@@ -18,6 +18,7 @@
 #      through record_backup_run only in a read-write transaction.
 #   2. run-scheduled.sh (what the twice-daily job runs) with the copy damaged
 #      on purpose before its check: recorded as a failed check; Home warns.
+#      A login marked super admin: the copy stops, recorded as failed.
 #   3. A good run: make-copy.sh as tcp_backup, encrypt to two keys, restore
 #      into a fresh empty local Supabase (check-copy.sh), sign in as each
 #      active staff member with an emailed code (signin-test.sh).
@@ -118,6 +119,17 @@ step "2. a run whose check fails is recorded as failed"
 ! scheduled broken record UPLOAD_OK=true || fail "2b a failed check was recorded as passed"
 [[ "$(home)" == *"The last backup check failed"* ]] || fail "2c Home does not show the failed check: $(home)"
 
+step "2c. a super admin login stops the copy, and is recorded as a failed copy"
+"${S[@]}" -c "update auth.users set is_super_admin = true where id = '$SALES';" >/dev/null
+! scheduled superadmin make || fail "2c a copy was made although a login is a super admin"
+! scheduled superadmin record UPLOAD_OK=false || fail "2c the stopped copy was recorded as made"
+grep -q "super admins" "$T/superadmin/state/make.log" || fail "2c unexpected reason: $(cat "$T/superadmin/state/make.log")"
+[[ "$(home)" == *"The last backup copy failed"* ]] || fail "2c Home does not show the failed copy: $(home)"
+"${S[@]}" -c "update auth.users set is_super_admin = false where id = '$SALES';" >/dev/null
+
+# A staff phone number: Supabase may hold one, but sign-in is by email, so it is never copied.
+"${S[@]}" -c "update auth.users set phone = '233201234567', phone_confirmed_at = now() where id = '$SALES';" >/dev/null
+
 step "3. a good run: copy, encrypt, restore, check, sign in"
 scheduled good make || fail "3a the good run failed"
 python3 -c "import json,sys; c=json.load(open(sys.argv[1]))['checks']['checks']; assert c and all(c.values()), c; print(c)" \
@@ -145,6 +157,10 @@ for f in schema.sql data.sql logins.sql; do
 done
 ! age -d -i <(age-keygen 2>/dev/null) "$T/good/out/data.sql.gz.age" >/dev/null 2>&1 || fail "6b a stranger's key decrypted a copy"
 ! grep -qi "acceptance customer\|@tcp.test" "$T/good/out/manifest.json" || fail "6c the readable manifest holds a name or an email"
+age -d -i "$T/paper.key" "$T/good/out/logins.sql.gz.age" | gunzip > "$T/logins.check"
+! grep -q "233201234567" "$T/logins.check" || fail "6d the stored copy holds a phone number"
+python3 -c "import json,sys; m=json.load(open(sys.argv[1])); assert m['logins_phone_numbers_left_out']==1 and m['logins_password_hashes_left_out']>=1, m" \
+  "$T/good/out/manifest.json" || fail "6e the manifest should count what was left out"
 echo "the paper key alone decrypts every file; a stranger's key does not; the manifest holds no names or emails"
 
 # ---------------------------------------------------------------- 7. sizes

@@ -7,7 +7,7 @@ ever go into a **throwaway local** Supabase.
 
 | File | What it does |
 | --- | --- |
-| `make-copy.sh` | Makes one copy from one frozen moment: `schema.sql`, `data.sql`, `logins.sql` (staff logins, no passwords or tokens), `manifest.json` (check figures, sizes, fingerprints). Refuses to run as anyone but `tcp_backup`, if a role outside `supabase/roles.sql` exists, or if a migration finishes while it runs |
+| `make-copy.sh` | Makes one copy from one frozen moment: `schema.sql`, `data.sql`, `logins.sql` (staff logins: no passwords, tokens or phone numbers; never a super admin), `manifest.json` (check figures, sizes, fingerprints). Refuses to run as anyone but `tcp_backup`, if a role outside `supabase/roles.sql` exists, or if a migration finishes while it runs |
 | `check-copy.sh` | Restores a copy into an empty database and checks it against its manifest |
 | `signin-test.sh` | On the restored copy: each active staff member signs in with an emailed code (local test mailbox) and gets their own role; strangers are refused |
 | `run-scheduled.sh` | One scheduled run: `make` (copy, encrypt, restore, check, sign in) then `record` (writes "created" and "verified" in the Back Office) |

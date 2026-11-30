@@ -10,7 +10,8 @@
 #   schema.sql     TCP's tables, rules, functions and grants
 #   data.sql       every row of TCP's own tables (schemas public, tcp_private)
 #   logins.sql     the staff logins, column by column: no password hashes,
-#                  one-time tokens, pending changes or sessions
+#                  one-time tokens, pending changes, phone numbers or
+#                  sessions; never a super admin
 #   manifest.json  written last: when, what, the check figures, and the size
 #                  and sha256 fingerprint of each of the three files
 #   details.json   what the backup records in the Back Office (no customer data)
@@ -109,16 +110,24 @@ USER_KEYS="'email','email_verified','phone_verified','sub'"
 IDENTITY_KEYS="'email','email_verified','phone_verified','sub'"
 pick() { echo "(select coalesce(jsonb_object_agg(k.key, k.value), '{}') from jsonb_each(coalesce($1, '{}')) k where k.key in ($2))"; }
 
-USERS_COLS="id, instance_id, aud, role, email, email_confirmed_at, invited_at, last_sign_in_at, raw_app_meta_data, raw_user_meta_data, is_super_admin, created_at, updated_at, phone, phone_confirmed_at, banned_until, is_sso_user, deleted_at, is_anonymous, email_change_confirm_status, encrypted_password, confirmation_token, recovery_token, email_change_token_new, email_change_token_current, phone_change_token, reauthentication_token, email_change, phone_change"
-USERS_SELECT="select id, instance_id, aud, role, email, email_confirmed_at, invited_at, last_sign_in_at,
+# Only what restoring a person's identity and email sign-in needs
+# (TCP Backup Routine, section 3, "Exactly what is copied from the logins"):
+#   - is_super_admin is never trusted from the source: the run stops if any
+#     login has it (see the check below), and the copy always says false;
+#   - not copied at all: phone numbers and their confirmation (TCP signs in
+#     by email), invitation and last-sign-in times, password hashes,
+#     one-time tokens and pending changes (those are written empty, because
+#     Supabase's sign-in service expects empty text there, not blanks).
+USERS_COLS="id, instance_id, aud, role, email, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, is_super_admin, created_at, updated_at, banned_until, is_sso_user, deleted_at, is_anonymous, email_change_confirm_status, encrypted_password, confirmation_token, recovery_token, email_change_token_new, email_change_token_current, phone_change_token, reauthentication_token, email_change, phone_change"
+USERS_SELECT="select id, instance_id, aud, role, email, email_confirmed_at,
   $(pick raw_app_meta_data "$APP_KEYS"), $(pick raw_user_meta_data "$USER_KEYS"),
-  is_super_admin, created_at, updated_at, phone, phone_confirmed_at, banned_until, is_sso_user, deleted_at,
+  false, created_at, updated_at, banned_until, is_sso_user, deleted_at,
   is_anonymous, email_change_confirm_status,
   '', '', '', '', '', '', '', '', ''
   from auth.users order by id"
-IDS_COLS="id, user_id, provider, provider_id, identity_data, last_sign_in_at, created_at, updated_at"
+IDS_COLS="id, user_id, provider, provider_id, identity_data, created_at, updated_at"
 IDS_SELECT="select id, user_id, provider, provider_id, $(pick identity_data "$IDENTITY_KEYS"),
-  last_sign_in_at, created_at, updated_at from auth.identities order by id"
+  created_at, updated_at from auth.identities order by id"
 DROPPED_SELECT="select coalesce(jsonb_agg(distinct x), '[]') from (
   select 'auth.users.raw_app_meta_data.' || k as x from auth.users, jsonb_object_keys(coalesce(raw_app_meta_data, '{}')) k where k not in ($APP_KEYS)
   union select 'auth.users.raw_user_meta_data.' || k from auth.users, jsonb_object_keys(coalesce(raw_user_meta_data, '{}')) k where k not in ($USER_KEYS)
@@ -158,6 +167,11 @@ DROPPED=$(ask "$DROPPED_SELECT;")
 # nobody knows, so a hash being there is normal; how many were left out is
 # noted in the manifest.
 PW_LEFT_OUT=$(ask "select count(*) from auth.users where coalesce(encrypted_password, '') <> '';")
+# No login may be a Supabase super admin: TCP's staff never need it, and a
+# restore must never bring elevated rights back. Checked in the same moment.
+SUPER=$(ask "select count(*) from auth.users where coalesce(is_super_admin, false);")
+[ "$SUPER" = "0" ] || die "$SUPER login(s) are marked as Supabase super admins. TCP's staff never need that; the backup stops rather than carry it. Nothing was copied."
+PHONES_LEFT_OUT=$(ask "select count(*) from auth.users where phone is not null;")
 # \copy must be on one line.
 NL=$'\n'; USERS_LINE="${USERS_SELECT//$NL/ }"; IDS_LINE="${IDS_SELECT//$NL/ }"
 r=$(ask "\\copy ($USERS_LINE) to '$WORK/users.csv' with (format csv)
@@ -233,7 +247,7 @@ wait "$A_PID" 2>/dev/null || true
 # ---------------------------------------------------------------- the files
 {
   echo "-- TCP backup: staff logins only (TCP Backup Routine, section 3)."
-  echo "-- No password hashes, one-time tokens, pending changes or sessions: those columns are written empty."
+  echo "-- No password hashes, one-time tokens, pending changes, phone numbers or sessions; is_super_admin is always false."
   echo "-- Restore AFTER schema.sql, with session_replication_role = replica."
   echo "COPY auth.users ($USERS_COLS) FROM stdin WITH (FORMAT csv);"
   cat "$WORK/users.csv"; echo '\.'
@@ -245,7 +259,7 @@ for f in schema.sql data.sql logins.sql; do [ -s "$OUT_DIR/$f" ] || die "$f is e
 
 export TCP_PROJECT="$PROJECT_LABEL" TCP_RUN="$RUN_ID" TCP_MAJOR="$server_major" TCP_MIGRATION="$MIGRATION" \
        TCP_SNAP="$SNAP" TCP_EXT="$EXTENSIONS" TCP_DROPPED="$DROPPED" TCP_FIGURES="$FIGURES" TCP_DB_BYTES="$DB_BYTES" \
-       TCP_PW="$PW_LEFT_OUT"
+       TCP_PW="$PW_LEFT_OUT" TCP_PHONES="$PHONES_LEFT_OUT"
 python3 - "$OUT_DIR" <<'PY'
 import hashlib, json, os, subprocess, sys
 out = sys.argv[1]
@@ -266,6 +280,7 @@ manifest = {
     "extensions": json.loads(E["TCP_EXT"]),
     "logins_keys_left_out": json.loads(E["TCP_DROPPED"]),
     "logins_password_hashes_left_out": int(E["TCP_PW"]),
+    "logins_phone_numbers_left_out": int(E["TCP_PHONES"]),
     "figures": json.loads(E["TCP_FIGURES"]),
     "files": files,
 }

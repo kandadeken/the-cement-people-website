@@ -7,8 +7,8 @@
 # (The same scripts against a real local Supabase, with the sign-in test,
 # run in the "Backup acceptance" GitHub workflow.)
 #
-#   A. A copy restores and passes every check; no password hash, token or
-#      pending change is copied; unknown login JSON keys are left out and
+#   A. A copy restores and passes every check; no password hash, token,
+#      pending change or phone number is copied; unknown login JSON keys are left out and
 #      named in the manifest.
 #   B. One moment: a customer added while the copy is being made is in
 #      neither the copy nor its figures (and the restored copy still matches
@@ -20,6 +20,9 @@
 #   G. A login with a password hash (Supabase gives logins made by an emailed
 #      code a random one): the copy goes ahead, the hash is not copied, and
 #      the manifest counts it.
+#   G2. A login marked as a Supabase super admin: the run stops; the copy
+#      never carries that flag (it is always written false), and a copy with
+#      it slipped in fails its check.
 #   H. Run as an administrator instead of tcp_backup: refused.
 #   I. Damaged copies are never passed: a missing, empty or changed file; and,
 #      with the manifest's fingerprints made to match so only the contents
@@ -69,7 +72,8 @@ q "insert into supabase_migrations.schema_migrations
 q "update auth.users set aud = 'authenticated', role = 'authenticated', email_confirmed_at = now(), created_at = now(),
        raw_app_meta_data = '{\"provider\": \"email\", \"providers\": [\"email\"]}',
        raw_user_meta_data = '{\"email_verified\": true, \"favourite_colour\": \"blue\"}';
-   update auth.users set recovery_token = 'a-one-time-token', email_change = 'new@test.local' where id = '11111111-1111-1111-1111-111111111111';
+   update auth.users set recovery_token = 'a-one-time-token', email_change = 'new@test.local',
+          phone = '233201234567', phone_confirmed_at = now() where id = '11111111-1111-1111-1111-111111111111';
    insert into auth.identities (id, user_id, provider, provider_id, identity_data, created_at)
    select gen_random_uuid(), id, 'email', id::text, jsonb_build_object('sub', id::text, 'email', email, 'email_verified', true), now()
      from auth.users;" >/dev/null
@@ -79,10 +83,13 @@ q "insert into public.customers (code, name, phone) values ('C9099', 'Backup Scr
 make_copy "$W/a" || fail "A1 make-copy failed: $(cat "$W/a.log")"
 check_copy "$W/a" || fail "A2 check-copy failed: $(cat "$W/a.check.log")"
 for c in files_match restored figures_match releases_recompute staff_have_logins active_staff_have_email_identity \
-         logins_hold_no_secrets migration_matches; do
+         logins_hold_no_secrets no_super_admin_logins logins_hold_no_phone_numbers migration_matches; do
   [ "$(check_of "$W/a" "$c")" = true ] || fail "A3 check $c"
 done
 ! grep -q "a-one-time-token\|new@test.local" "$W/a/logins.sql" || fail "A4 a token or pending change was copied"
+! grep -q "233201234567" "$W/a/logins.sql" || fail "A4b a phone number was copied"
+python3 -c "import json,sys; m=json.load(open(sys.argv[1])); assert m['logins_phone_numbers_left_out']==1" "$W/a/manifest.json" \
+  || fail "A4c the manifest should count the phone number left out"
 ! grep -q "favourite_colour\|blue" "$W/a/logins.sql" || fail "A5 an unknown JSON key was copied"
 python3 -c "import json,sys; m=json.load(open(sys.argv[1])); assert m['logins_keys_left_out']==['auth.users.raw_user_meta_data.favourite_colour'], m['logins_keys_left_out']" \
   "$W/a/manifest.json" || fail "A6 the left-out key is not named in the manifest"
@@ -140,6 +147,13 @@ python3 -c "import json,sys; assert json.load(open(sys.argv[1]))['logins_passwor
 check_copy "$W/g" || fail "G4 $(cat "$W/g.check.log")"
 q "update auth.users set encrypted_password = '' where id = '22222222-2222-2222-2222-222222222222';" >/dev/null
 
+# ------------------------------------------------------------------ G2. a super admin login
+q "update auth.users set is_super_admin = true where id = '33333333-3333-3333-3333-333333333333';" >/dev/null
+! make_copy "$W/g2" || fail "G5 a copy was made although a login is a super admin"
+grep -q "super admins" "$W/g2.log" || fail "G6 $(cat "$W/g2.log")"
+[ ! -e "$W/g2" ] || fail "G7 a stopped run left files behind"
+q "update auth.users set is_super_admin = false where id = '33333333-3333-3333-3333-333333333333';" >/dev/null
+
 # ------------------------------------------------------------------ H. as an administrator
 ! env SOURCE_DB_URL="$(URL postgres "$DB")" OUT_DIR="$W/h" bash "$HERE/backup/make-copy.sh" 2>"$W/h.log" \
   || fail "H1 make-copy ran as an administrator"
@@ -171,6 +185,14 @@ damaged identity-unlinked "$LOGIN_EDIT
 lines = s.split(\"\\n\"); i = lines.index(next(l for l in lines if l.startswith('COPY auth.identities')))
 lines = lines[:i+1] + [l for l in lines[i+1:] if (',' + OWNER + ',') not in l]
 open(p, 'w').write(\"\\n\".join(lines))" yes active_staff_have_email_identity
+damaged super-admin-slipped-in '
+import csv, io, sys
+p = sys.argv[1] + "/logins.sql"; lines = open(p).read().split("\n")
+i = next(n for n, l in enumerate(lines) if l.startswith("COPY auth.users"))
+cols = lines[i][lines[i].index("(") + 1:lines[i].index(")")].split(", ")
+row = next(csv.reader([lines[i + 1]])); row[cols.index("is_super_admin")] = "t"
+out = io.StringIO(); csv.writer(out, lineterminator="").writerow(row); lines[i + 1] = out.getvalue()
+open(p, "w").write("\n".join(lines))' yes no_super_admin_logins
 damaged staff-role-altered '
 import sys
 p = sys.argv[1] + "/data.sql"; lines = open(p).read().split("\n")

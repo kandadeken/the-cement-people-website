@@ -25,6 +25,8 @@
 #   staff_have_logins      every staff record points at a login that exists
 #   active_staff_have_email_identity
 #   logins_hold_no_secrets no password hash, token or pending change came back
+#   no_super_admin_logins  no login came back as a Supabase super admin
+#   logins_hold_no_phone_numbers  no phone number came back
 #   migration_matches      the copy's latest migration is the repository's
 #                          latest (only when EXPECT_MIGRATION is given)
 #
@@ -128,6 +130,10 @@ secrets=$("${PSQL[@]}" -c "select count(*) from auth.users
      || coalesce(phone_change_token, '') || coalesce(reauthentication_token, '')
      || coalesce(email_change, '') || coalesce(phone_change, '') <> ''")
 [ "$secrets" = "0" ] && CHECK[logins_hold_no_secrets]=true || CHECK[logins_hold_no_secrets]=false
+super=$("${PSQL[@]}" -c "select count(*) from auth.users where coalesce(is_super_admin, false)")
+[ "$super" = "0" ] && CHECK[no_super_admin_logins]=true || CHECK[no_super_admin_logins]=false
+phones=$("${PSQL[@]}" -c "select count(*) from auth.users where phone is not null or phone_confirmed_at is not null")
+[ "$phones" = "0" ] && CHECK[logins_hold_no_phone_numbers]=true || CHECK[logins_hold_no_phone_numbers]=false
 
 # ---------------------------------------------------------------- migration
 if [ -n "${EXPECT_MIGRATION:-}" ]; then
