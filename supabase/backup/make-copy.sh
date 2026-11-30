@@ -68,8 +68,13 @@ PSQL=(psql -X -q -t -A -v ON_ERROR_STOP=1 --no-psqlrc "$SOURCE_DB_URL")
 
 # ---------------------------------------------------------------- 0. checks
 say_step "connecting"
-"${PSQL[@]}" -c "select 1" >/dev/null 2>"$WORK/err" \
-  || die "could not reach the database. If it is a Supabase Free project, it may be paused after a week without use: resume it in the dashboard. ($(head -c 300 "$WORK/err"))"
+if ! "${PSQL[@]}" -c "select 1" >/dev/null 2>"$WORK/err"; then
+  # Say which of the usual causes it is, so the failure email is clear.
+  if grep -q "password authentication failed" "$WORK/err"; then
+    die "the database turned down tcp_backup's password. Check that the password in the TCP_TEST_BACKUP_DB_URL secret matches the one set with 'alter role tcp_backup password ...'. ($(head -c 200 "$WORK/err"))"
+  fi
+  die "could not reach the database. If it is a Supabase Free project, it may be paused after a week without use: resume it in the dashboard. ($(head -c 300 "$WORK/err"))"
+fi
 
 who=$("${PSQL[@]}" -c "select current_user || ',' || r.rolsuper || ',' || r.rolbypassrls
                          from pg_roles r where r.rolname = current_user")
