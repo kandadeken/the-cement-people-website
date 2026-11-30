@@ -12,8 +12,9 @@
 #   3. verify it and get a session;
 #   4. with that session, my_staff() must answer with the role in the staff
 #      table (so the restored login is still linked to the right person);
-#   5. the staff list (an owner-only read) must show every staff row to an
-#      owner and nothing to anyone else.
+#   5. the staff list must show every staff row to an owner and only their
+#      own row to anyone else; the audit log (owners only) must show nothing
+#      to anyone else.
 # Then a throwaway login with NO staff record must be refused by my_staff()
 # and see no staff rows, and an anonymous caller must be refused too.
 #
@@ -52,6 +53,7 @@ session_for() {
 }
 
 STAFF_ROWS=$("${PSQL[@]}" -c "select count(*) from public.staff")
+AUDIT_ANY=$("${PSQL[@]}" -c "select count(*) from (select 1 from public.audit_log limit 1) a")
 ACTIVE=$("${PSQL[@]}" -c "select u.email || ' ' || s.role from public.staff s join auth.users u on u.id = s.user_id
                            where s.active order by u.email")
 [ -n "$ACTIVE" ] || bad "the restored copy has no active staff to sign in"
@@ -63,10 +65,16 @@ while read -r email role; do
   st=$(post /rest/v1/rpc/my_staff '{}' "$tok")
   got=$(json "d.get('role') if isinstance(d, dict) else None" < /tmp/signin.body)
   [ "$st" = 200 ] && [ "$got" = "$role" ] || bad "$email: my_staff gave $st, role $got (expected $role)"
+  # The staff list: everyone to an owner, only their own row to anyone else.
   st=$(get "/rest/v1/staff?select=user_id" "$tok")
   seen=$(json "len(d) if isinstance(d, list) else -1" < /tmp/signin.body)
-  want=$([ "$role" = owner ] && echo "$STAFF_ROWS" || echo 0)
+  want=$([ "$role" = owner ] && echo "$STAFF_ROWS" || echo 1)
   [ "$st" = 200 ] && [ "$seen" = "$want" ] || bad "$email ($role): the staff list showed $seen rows (expected $want)"
+  # The audit log: owners only.
+  st=$(get "/rest/v1/audit_log?select=id&limit=1" "$tok")
+  seen=$(json "len(d) if isinstance(d, list) else -1" < /tmp/signin.body)
+  want=$([ "$role" = owner ] && echo "$AUDIT_ANY" || echo 0)
+  [ "$st" = 200 ] && [ "$seen" = "$want" ] || bad "$email ($role): the audit log showed $seen rows (expected $want)"
   note "$email signed in as $role"
 done <<< "$ACTIVE"
 
@@ -76,6 +84,8 @@ if tok=$(session_for "$STRANGER" true); then
   [ "$st" -ge 400 ] || bad "a login with no staff record was let in by my_staff ($st)"
   get "/rest/v1/staff?select=user_id" "$tok" >/dev/null
   [ "$(json "len(d) if isinstance(d, list) else 0" < /tmp/signin.body)" = 0 ] || bad "a login with no staff record saw staff rows"
+  get "/rest/v1/audit_log?select=id&limit=1" "$tok" >/dev/null
+  [ "$(json "len(d) if isinstance(d, list) else 0" < /tmp/signin.body)" = 0 ] || bad "a login with no staff record saw the audit log"
 fi
 st=$(post /rest/v1/rpc/my_staff '{}')
 [ "$st" -ge 400 ] || bad "an anonymous caller was let in by my_staff ($st)"
