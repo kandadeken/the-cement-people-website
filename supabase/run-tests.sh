@@ -28,6 +28,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$(id -u)" = "0" ]; then
   COPY="$(mktemp -d)"
   cp -r "$HERE" "$COPY/supabase"
+  # Test 31 compares with the website's price list, so it comes too.
+  if [ -f "$HERE/../web/src/data/products.json" ]; then
+    mkdir -p "$COPY/web/src/data" && cp "$HERE/../web/src/data/products.json" "$COPY/web/src/data/"
+  fi
   chown -R postgres "$COPY"
   exec runuser -u postgres -- bash "$COPY/supabase/run-tests.sh" "$@"
 fi

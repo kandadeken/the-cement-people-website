@@ -52,7 +52,7 @@ select tcp_test.fails($$select public.issue_invoice(1)$$, 'Only a draft');
 reset role;
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';  -- owner
 set role authenticated;
-select public.save_product('c3', 'Dzata 42.5R Premium', 'Cement', '50 kg bag', 125);
+select tcp_test.set_live_product('c3', 'Dzata 42.5R Premium', 'Cement', '50 kg bag', 125);
 -- ...and the issued invoice still says GH₵110 and the old name.
 select tcp_test.ok((select unit_price from public.invoice_lines where invoice_id = 1 and position = 1) = 110.00,
                    'issued line keeps its old price');

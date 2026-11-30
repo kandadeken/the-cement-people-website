@@ -34,14 +34,21 @@ supabase/
 | --- | --- |
 | `customers` | Everyone TCP sells to. Code (TCP-C-0001), phone in +233 form, name. Phone or name required; phone numbers may be shared |
 | `customer_code_aliases` | Old codes kept after two records of the same person are merged |
-| `products` | The price list. `published` = on the website, `price_visible` = price shown |
+| `products` | The price list as it is live: what invoices use. `listed` = on the website, `price_visible` = price shown, plus availability, display order, photo and size tag. Changes only when a release is confirmed live (catalogue pull request 2); until then, never |
+| `categories` | Price list categories: order, the note under each tab, the tab photo, listed |
 | `invoices` | Drafts (no number) and issued invoices (TCP-INV-0001). Billed-to customer and deliver-to site kept separate |
 | `invoice_lines` | Product, delivery and discount lines. Name, unit and price copied at the time; quantities may have decimals |
 | `payments` | Receipts (TCP-RCT-0001): payments, corrections and refunds. Never edited or deleted |
 | `audit_log` | Every change, who made it, and the values before and after. Cannot be edited or deleted |
 | `staff` | Staff logins and their role (owner, sales, finance) |
-| `site_publish_requests` | Catalogue changes waiting to be sent to the website |
-| `site_catalogue_state` | When the public catalogue last changed, and what changed |
+| `product_drafts`, `category_drafts` | Changes waiting to be published, one row per field, each with the edit that set it |
+| `catalogue_draft_edits` | Every draft edit for good: from what, to what, why, who, when (the view `price_draft_edits` shows the price edits). Never edited or deleted |
+| `price_changes` | Price changes that went live, one per product per release (filled from catalogue pull request 2). Never edited or deleted |
+| `catalogue_releases` | Every catalogue release exactly as published, with its sha256 fingerprint and the draft edits it includes. Never changed or deleted. Release 1 is the starting catalogue |
+| `site_publish_requests` | One request per release: queued, superseded, then (pull request 2) building, live or failed. The first design's request is kept as "retired" |
+| `site_live` | The release the website shows |
+| `site_notice`, `site_notice_changes` | The emergency notice and every change to it |
+| `backup_events` | Backups made, verified and restore-tested, with their evidence. Never edited or deleted |
 
 Totals, balances and statuses are never stored. They are calculated by the
 `invoice_summary` view every time, so they can't go out of step with the
@@ -98,18 +105,20 @@ folder (`.github/workflows/database-tests.yml`).
 | `02_invoices_and_frozen_prices` | Drafts have no number; product name, unit and price copied onto the line; 2.5 tons works; totals right; empty drafts can't be issued; repricing a product leaves issued invoices untouched; issued invoices and their lines can't be edited or deleted, even with full database rights |
 | `03_payments_corrections_refunds` | Part payments; overpayments and zero or negative payments refused; corrections undo the whole payment, once only, with a reason and their own receipt number; several partial refunds allowed but never more than paid; no correcting after a refund; receipts can't be edited or deleted; receipt numbers gapless |
 | `04_cancellation` | Can't cancel while money is held; a reason is needed; cancelling never creates a refund; cancelled invoices keep their number and are final; replacement gets the next number |
-| `05_permissions` | The public sees only the published catalogue (hidden prices blank); a logged-in stranger and a switched-off staff member see and do nothing; no direct writes to tables; sales and finance limited to their actions |
+| `05_permissions` | The public sees only the listed catalogue (hidden prices blank); a logged-in stranger and a switched-off staff member see and do nothing; no direct writes to tables; sales and finance limited to their actions |
 | `06_audit_log` | Price changes, issuing, payments and corrections logged with who and before/after values; the log can't be edited, deleted or emptied, even with full database rights; a refused action leaves no trace |
 | `07_merge_customers` | Invoices move to the kept record unchanged; old codes kept as aliases and still work, through chains of merges; merged records can't be reused; owner only |
-| `08_site_publishing` | Price changes queue one request, never a pile; success recorded; failures retried with the error kept, given up after 5 and shown; "out of date" flag correct; the catalogue shows the new price |
 | `09_status_and_precision` | Unpaid, part paid, overdue and paid worked out correctly; overdue list; exact money on large and awkward amounts (1,234.567 tons); prices and payments rounded to the pesewa |
 | `11_customer_updates_and_zero_invoices` | Customer details corrected with before/after in the audit log; codes never change; merged records locked; finance and strangers can't edit; zero or negative invoices refused without using up a number |
-| `12_site_publishing_races` | A change made while a build is running queues a new request and is never lost; one build at a time; name, unpublish and hidden-price changes count, not just prices; a failed build is superseded by a newer waiting one; a build stuck for 15 minutes is taken back; a build stuck every time stops after 5 attempts and shows as failed; an identical save queues nothing |
 | `13_issue_versus_line_race` | Issuing an invoice while a line is being removed or added at the same moment (timing made certain, both orders): no line slips in or out mid-issue |
 | `14_desk_phase1_additions` | Issued invoices keep the "billed to" name and phone as they were at issue, even after the customer is renamed; who issued is recorded; a draft saves in one step and a repeated save with the same request id makes no second draft; a repeated payment, refund or correction with the same request id is recorded once, and a different request reusing an id is refused; each receipt keeps the balance after it; the invoice and receipt documents and the invoice list; only staff can read them |
 | `15_request_id_races` | Two identical payment, refund, new-draft or new-customer requests arriving at the same moment are recorded once, and both get the answer (the second waits for the first instead of failing) |
 | `16_customer_requests_and_access` | A retried new customer (even one with no phone) is added once, and a reused id for a different customer is refused, with codes still gapless; `my_staff()` answers for active staff and refuses anyone else; once access is removed, plain reads come back empty while every action and document refuses (why the desk checks `my_staff()` when a read is empty) |
 | `17_back_office_home` | The Home figures (owed, unpaid, part paid, overdue, open drafts) for invoices in every status, read as signed-in sales, owner and finance; every count equals what the Invoices list shows under that filter and "owed" equals the list's balances; zeros for someone who is not staff or was removed; the public cannot read it |
+| `28_catalogue` | Catalogue pull request 1: release 1 is the starting catalogue with a fingerprint that recomputes; live values can't be written even with full rights; drafts checked (a price needs a reason, sensible amounts, known fields); every edit kept, three edits then publish; replays and reused ids; bulk changes all or nothing, to the pesewa; categories; sales and finance look only; strangers and the public refused (the public runs only the notice); a release waits, changes nothing live, and records the drafts it includes by edit id; invoices keep the live price; a waiting release is replaced by a newer one, one in flight is never touched; releases and requests can't be bent; bring back; history; the notice (ended notices show nothing); backup warnings for each state; no function can start or confirm a release |
+| `29_catalogue_races` | Two Publish presses at once; an edit made during Publish waits and lands in the next release; two edits to one price; a bulk change and a single edit together; one request sent twice |
+| `30_catalogue_existing_unchanged` | Every invoice, receipt, credit note, balance, Home figure and row is the same after the catalogue migration and after drafts and a release; the prepared removal puts everything back, definitions and permissions included; the removal refuses once a release has gone live |
+| `31_tcp_test_catch_up` | The one-off tcp-test catch-up script (`one-off/20261130_tcp_test_catch_up.sql`): on a database like tcp-test today it brings the price list to exactly the website's (19 products), leaves issued invoices alone, refuses a second run and refuses anywhere else; after it, the catalogue migration's release 1 equals the website, 20 mm rods first |
 | `10_concurrency` | 20 invoices issued at the same moment get 0001 to 0020 with no gaps or repeats; two payments, two refunds or two corrections racing each other can never overpay or double up |
 
 The race tests were themselves checked: with the payment lock removed,
@@ -123,9 +132,11 @@ removed from an invoice mid-issue). So a pass means the locks work.
   action it undoes that whole step, including any log entry. Supabase's own
   API logs record failed requests; the audit log records everything that
   actually changed.
-- **The website doesn't read from here yet.** The `public_catalogue` view and
-  the publish queue are ready; connecting the website (and the small Supabase
-  Edge Function that calls Cloudflare) is the next piece of work.
+- **The website doesn't read from here yet.** Catalogue pull request 1 (28 Nov
+  2026) keeps the catalogue, drafts and releases here; a published release
+  waits, queued. Pull request 2 connects the website (a Supabase Edge
+  Function starts the GitHub build of one named release; the database
+  confirms it from the live site) and only then can a release go live.
 - **The TCP Back Office** (`/back-office/`, 22 Nov 2026) is built on these
   functions: Home figures, every draft and invoice with search and filters,
   the invoice form (the phase 1 Invoice Desk) and the read-only invoice view

@@ -10,17 +10,17 @@ select public.create_draft_invoice(1);
 select public.add_invoice_line(1, 'product', 10, 1);
 select public.issue_invoice(1);
 select public.record_payment(1, 100, 'cash');
-select public.save_product('x1', 'Hidden-price item', 'Aggregates', 'trip', 900, true, false);
-select public.save_product('x2', 'Unpublished item', 'Aggregates', 'trip', 500, false, true);
+select tcp_test.put_product('x1', 'Hidden-price item', 'Aggregates', 'trip', 900, true, false);
+select tcp_test.put_product('x2', 'Unlisted item', 'Aggregates', 'trip', 500, false, true);
 reset role;
 
 -- ---------------------------------------------------------------- the public
 set request.jwt.claim.sub = '';
 set role anon;
--- Can read the catalogue: published products only, no price where hidden.
-select tcp_test.ok((select count(*) from public.public_catalogue) = 20, '19 published products plus x1');
+-- Can read the catalogue: listed products only, no price where hidden.
+select tcp_test.ok((select count(*) from public.public_catalogue) = 20, '19 listed products plus x1');
 select tcp_test.ok((select price from public.public_catalogue where site_id = 'x1') is null, 'hidden price not shown');
-select tcp_test.ok(not exists (select 1 from public.public_catalogue where site_id = 'x2'), 'unpublished not shown');
+select tcp_test.ok(not exists (select 1 from public.public_catalogue where site_id = 'x2'), 'unlisted not shown');
 -- Can read nothing else, and do nothing.
 select tcp_test.fails($$select * from public.customers$$, 'permission denied');
 select tcp_test.fails($$select * from public.products$$, 'permission denied');
@@ -44,7 +44,7 @@ select tcp_test.ok((select count(*) from public.audit_log) = 0, 'stranger sees n
 select tcp_test.ok((select count(*) from public.customers_with_phone('0241234567')) = 0, 'stranger cannot look up phones');
 select tcp_test.fails($$select public.create_customer('0201234567', 'x')$$, 'only TCP staff');
 select tcp_test.fails($$select public.record_payment(1, 1, 'cash')$$, 'only TCP staff');
-select tcp_test.fails($$select public.save_product('c1', 'x', 'x', 'x', 1)$$, 'only TCP staff');
+select tcp_test.fails($$select public.draft_product_change(1, 'price', '1', 'x', gen_random_uuid())$$, 'only TCP staff');
 -- Direct writes are refused even to logged-in users.
 select tcp_test.fails($$insert into public.customers (code, name) values ('X', 'x')$$, 'permission denied');
 select tcp_test.fails($$update public.products set current_price = 1$$, 'permission denied');
@@ -52,7 +52,7 @@ select tcp_test.fails($$insert into public.staff (user_id, full_name, role) valu
                       'permission denied');
 -- Internal helpers can't be called from outside.
 select tcp_test.fails($$select tcp_private.next_number('invoice')$$, 'permission denied');
-select tcp_test.fails($$select public.claim_site_publish()$$, 'permission denied');
+select tcp_test.fails($$select tcp_private.catalogue_snapshot(true)$$, 'permission denied');
 reset role;
 
 -- ------------------------------------------------- switched-off staff member
@@ -71,7 +71,7 @@ select tcp_test.fails($$select public.cancel_invoice(1, 'x')$$, 'sales role cann
 select tcp_test.fails($$select public.correct_payment(1, 'x')$$, 'sales role cannot');
 select tcp_test.fails($$select public.refund_payment(1, 1, 'cash', 'x')$$, 'sales role cannot');
 select tcp_test.fails($$select public.merge_customers(1, 1)$$, 'sales role cannot');
-select tcp_test.fails($$select public.save_product('c1', 'x', 'x', 'x', 1)$$, 'sales role cannot');
+select tcp_test.fails($$select public.draft_product_change(1, 'price', '1', 'x', gen_random_uuid())$$, 'sales role cannot');
 select public.record_payment(1, 50, 'cash');   -- sales may take payments
 reset role;
 

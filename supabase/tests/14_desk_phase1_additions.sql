@@ -49,7 +49,7 @@ select public.update_customer(1, '0201112222', 'Kwame A. Mensah', null, null);
 reset role;
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';  -- owner
 set role authenticated;
-select public.save_product('c3', 'Dzata Premium', 'Cement', '50 kg bag', 140);
+select tcp_test.set_live_product('c3', 'Dzata Premium', 'Cement', '50 kg bag', 140);
 -- ...and the invoice document still reads exactly as issued.
 select public.invoice_document(:draft) as doc \gset
 select tcp_test.ok((:'doc'::jsonb ->> 'billed_to_name') = 'Kwame Mensah', 'document shows the name as issued');

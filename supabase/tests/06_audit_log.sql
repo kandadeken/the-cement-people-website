@@ -4,7 +4,7 @@
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';  -- owner
 set role authenticated;
 
-select public.save_product('c1', 'Supacem 32.5R', 'Cement', '50 kg bag', 80);  -- price 75 -> 80
+select tcp_test.set_live_product('c1', 'Supacem 32.5R', 'Cement', '50 kg bag', 80);  -- price 75 -> 80
 select public.create_customer('0241234567', 'Kwame Mensah');
 select public.create_draft_invoice(1);
 select public.add_invoice_line(1, 'product', 10, 1);

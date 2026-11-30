@@ -244,7 +244,7 @@ STANDIN = r"""
   try { const d = sessionStorage.getItem("standin-db"); if (d) Object.assign(db, JSON.parse(d), {calls: []}); } catch (e) {}
   const persist = () => { try { sessionStorage.setItem("standin-db", JSON.stringify(
       {customers: db.customers, invoices: db.invoices, lines: db.lines, payments: db.payments, notes: db.notes, counters: db.counters, staff: db.staff, clock: db.clock,
-       credits: db.credits, creditLines: db.creditLines, creditCancels: db.creditCancels, creditSwitch: db.creditSwitch})); } catch (e) {} };
+       credits: db.credits, creditLines: db.creditLines, creditCancels: db.creditCancels, creditSwitch: db.creditSwitch, cat: db.cat})); } catch (e) {} };
   const pad = n => String(n).padStart(4, "0");
   const lineId = () => db.lines.reduce((m, l) => Math.max(m, l.id || 0), 0) + 1;
   const net = async (name, fn) => {
@@ -338,8 +338,167 @@ STANDIN = r"""
   const noteText = s => { const t = s == null ? "" : String(s).trim(); return t || null; };
   const payNotes = p => ({customer_note: p.customer_note, internal_note: p.internal_note, recorded_at: p.recorded_at,
     internal_note_chain: noteChain(null, p.id)});
+
+  // ---- Catalogue pull request 1: the catalogue as the database keeps it.
+  // Live values change only through a confirmed release (pull request 2),
+  // so nothing here ever changes db.products (what invoices read).
+  const rods = {key: "rods", src: "/images/products/iron-rods-1086.webp"};
+  if (!db.cat) {
+    const names = [...new Set(db.products.map(p => p.category))];
+    db.cat = {
+      categories: names.map((n, i) => ({id: i + 1, name: n, sort_order: (i + 1) * 10, listed: true, banner: /Iron Rods/.test(n) ? rods : null,
+        note: n === "Iron Rods (Single Piece)" ? "Sold by the piece. Each rod is 30 ft long." : n === "Iron Rods (Per Ton)" ? "Available in all listed sizes." : null})),
+      products: db.products.map((p, i) => ({id: p.id, site_id: p.site_id, listed: true, show_price: true, availability: "available",
+        description: null, sort_order: (i + 1) * 10, image: null, image_alt: null, size_label: null})),
+      drafts: {}, catDrafts: {}, edits: [], releases: [], requests: [], live: 1,
+      notice: {message: null, is_on: false, ends_at: null, set_at: null}, noticeChanges: [], backups: []};
+  }
+  const C = () => db.cat;
+  const liveP = id => { const p = db.products.find(x => x.id === id), x = C().products.find(y => y.id === id);
+    return {id, site_id: p.site_id, name: p.name, category: p.category, unit: p.unit, price: Math.round(p.current_price * 100) / 100,
+      show_price: x.show_price, listed: x.listed, availability: x.availability, description: x.description, sort_order: x.sort_order,
+      image: x.image, image_alt: x.image_alt, size_label: x.size_label}; };
+  const pView = id => ({...liveP(id), drafts: {...(C().drafts[id] || {})}});
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o || {}, k);
+  const snap = withDrafts => {
+    const cats = C().categories.map(c => { const d = withDrafts ? C().catDrafts[c.id] || {} : {};
+      return {name: c.name, sort_order: has(d, "sort_order") ? d.sort_order : c.sort_order, note: has(d, "note") ? d.note : c.note,
+        banner: c.banner, listed: has(d, "listed") ? d.listed : c.listed}; }).sort((a, b) => a.sort_order - b.sort_order || (a.name < b.name ? -1 : 1));
+    const prods = C().products.map(x => { const l = liveP(x.id), d = withDrafts ? C().drafts[x.id] || {} : {}, g = f => has(d, f) ? d[f] : l[f];
+      return {site_id: l.site_id, name: g("name"), category: g("category"), unit: g("unit"), price: g("price"), show_price: g("show_price"),
+        availability: g("availability"), listed: g("listed"), description: g("description"), sort_order: g("sort_order"),
+        image: l.image, image_alt: g("image_alt"), size: g("size_label")}; });
+    const ord = n => cats.findIndex(c => c.name === n);
+    prods.sort((a, b) => ord(a.category) - ord(b.category) || a.sort_order - b.sort_order || (a.site_id < b.site_id ? -1 : 1));
+    return {categories: cats, products: prods}; };
+  if (!C().releases.length) C().releases.push({release_no: 1, catalogue: snap(false), included: [], note: "Starting catalogue: what thecementpeople.com showed when catalogue publishing began",
+    published_at: "2026-11-28T08:00:00Z", published_by: "TCP", brought_back_from: null, request_id: null});
+  const liveRel = () => C().releases.find(r => r.release_no === C().live);
+  const diff = (a, b) => { const out = [];
+    b.products.forEach(x => { const o = a.products.find(y => y.site_id === x.site_id); if (!o) return;
+      Object.keys(x).forEach(k => { if (k !== "site_id" && JSON.stringify(o[k]) !== JSON.stringify(x[k])) out.push({kind: "product", site_id: x.site_id, name: x.name, field: k, old: o[k], new: x[k]}); }); });
+    b.categories.forEach(x => { const o = a.categories.find(y => y.name === x.name); if (!o) return;
+      Object.keys(x).forEach(k => { if (k !== "name" && JSON.stringify(o[k]) !== JSON.stringify(x[k])) out.push({kind: "category", name: x.name, field: k, old: o[k], new: x[k]}); }); });
+    return out; };
+  const draftCount = () => Object.values(C().drafts).reduce((a, d) => a + Object.keys(d).length, 0) + Object.values(C().catDrafts).reduce((a, d) => a + Object.keys(d).length, 0);
+  // Request ids: a repeat of the same change answers "already done"; a
+  // different change under a used id is refused, as in the database.
+  const seen = (req, fp, msg) => { const e = C().edits.find(x => x.request_id === req);
+    if (!e) return null; if (e.fp !== fp) throw dbErr(msg || "This request id was already used for a different change"); return e; };
+  const cleanP = (id, f, v) => { const t = typeof v === "string" ? v.trim().replace(/\s+/g, " ") || null : v;
+    if (f === "price") { if (typeof v !== "number") throw dbErr("The price must be a number"); if (v <= 0) throw dbErr("The price must be more than zero");
+      if (Math.abs(Math.round(v * 100) - v * 100) > 1e-6) throw dbErr("The price can have at most two decimal places (pesewas)"); return Math.round(v * 100) / 100; }
+    if (f === "name") { if (!t || t.length > 80) throw dbErr("The name must be 1 to 80 characters");
+      const me = liveP(id); if (db.products.some(p => p.id !== id && p.category === me.category && p.name.toLowerCase() === t.toLowerCase())) throw dbErr("Another product in this category already has that name"); return t; }
+    if (f === "unit") { if (!t || t.length > 40) throw dbErr("The unit must be 1 to 40 characters"); return t; }
+    if (f === "availability") { if (!["available", "on_request", "unavailable"].includes(t)) throw dbErr("Availability must be Available, On request or Unavailable"); return t; }
+    if (f === "listed" || f === "show_price") { if (typeof v !== "boolean") throw dbErr("That value must be yes or no"); return v; }
+    if (f === "sort_order") { if (!Number.isInteger(v) || v < 0 || v > 9999) throw dbErr("The display order must be a whole number from 0 to 9999"); return v; }
+    if (f === "description" || f === "size_label" || f === "image_alt") return t;
+    if (f === "category") { if (!C().categories.some(c => c.name === t)) throw dbErr("Choose one of the existing categories"); return t; }
+    throw dbErr("Unknown product field: " + f); };
+  const putDraft = (id, f, v, reason, req, fp) => { const live = liveP(id)[f], d = C().drafts[id] = C().drafts[id] || {}, cur = has(d, f) ? d[f] : undefined;
+    const target = v === null && f === "price" ? null : JSON.stringify(v) === JSON.stringify(live) ? undefined : v;
+    if (JSON.stringify(target) === JSON.stringify(cur)) return false;
+    const eid = C().edits.length + 1;
+    C().edits.push({id: eid, product_id: id, field: f, old_value: has(d, f) ? d[f] : live, new_value: target === undefined ? null : target, live_value: live,
+      reason: reason || null, edited_at: stamp(), edited_by: me().full_name, request_id: req, fp});
+    if (target === undefined) delete d[f]; else d[f] = target;
+    (C().editIds = C().editIds || {})[id + ":" + f] = eid; return true; };
+  const webStatus = () => { const L = liveRel(), q = C().requests.find(r => r.status === "queued"), qr = q && C().releases.find(r => r.release_no === q.release_no);
+    const warns = [], last = k => C().backups.filter(b => b.kind === k).sort((a, b) => (a.happened_at < b.happened_at) - (a.happened_at > b.happened_at))[0];
+    const backups = {};
+    [["created", "No backup has been recorded yet", "The last backup failed", 8, "No backup in the last 8 days"],
+     ["verified", "No backup has been verified yet", "The last backup check failed", 8, "No backup verified in the last 8 days"],
+     ["restore_tested", "No restore test has been recorded yet", "The last restore test failed", 90, "No restore test in the last 90 days"]].forEach(([k, none, bad, days, old]) => {
+      const e = last(k); backups[k] = e ? {passed: e.passed, happened_at: e.happened_at, evidence: e.evidence} : null;
+      if (!e) warns.push(none); else if (!e.passed) warns.push(bad); else if (Date.now() - new Date(e.happened_at) > days * 864e5) warns.push(old); });
+    const n = C().notice, showing = n.is_on && (!n.ends_at || new Date(n.ends_at) > new Date());
+    return {live: {release_no: L.release_no, note: L.note, since: L.published_at, how: "baseline"},
+      waiting: q ? {release_no: q.release_no, note: qr.note, requested_at: q.requested_at, status: "queued"} : null,
+      publishing_connected: false, draft_count: draftCount(), notice: {...n, showing}, backups, backup_warnings: warns}; };
+  const makeRelease = (cat, included, note, from, req, fp) => { const no = Math.max(...C().releases.map(r => r.release_no)) + 1;
+    C().releases.push({release_no: no, catalogue: cat, included, note, published_at: stamp(), published_by: me().full_name, brought_back_from: from, request_id: req, fp});
+    C().requests.filter(r => r.status === "queued").forEach(r => { r.status = "superseded"; r.superseded_by = no; });
+    C().requests.push({release_no: no, status: "queued", requested_at: stamp()}); return no; };
   window.TCPDeskApi = {
     emailCode: cfg.emailCode,
+    // Catalogue pull request 1 (the same rules as the database functions).
+    catState: () => net("catState", () => { staffOnly("owner", "sales", "finance");
+      return {categories: C().categories.map(c => ({id: c.id, name: c.name, sort_order: c.sort_order, note: c.note, listed: c.listed,
+        has_banner: !!c.banner, drafts: {...(C().catDrafts[c.id] || {})}})),
+        products: C().products.map(x => pView(x.id)).sort((a, b) => C().categories.findIndex(c => c.name === a.category) - C().categories.findIndex(c => c.name === b.category) || a.sort_order - b.sort_order),
+        draft_count: draftCount()}; }),
+    draftProduct: a => net("draftProduct", () => { staffOnly("owner");
+      if (!a.p_request_id) throw dbErr("A request id is needed");
+      if (a.p_field === "price" && !(a.p_reason || "").trim()) throw dbErr("Say why the price is changing");
+      const fp = JSON.stringify(["d", a.p_product_id, a.p_field, a.p_value, (a.p_reason || "").trim() || null]);
+      if (seen(a.p_request_id, fp)) return {changed: true, replayed: true, product: pView(a.p_product_id)};
+      if (!db.products.some(p => p.id === a.p_product_id)) throw dbErr("Unknown product");
+      const v = cleanP(a.p_product_id, a.p_field, a.p_value);
+      return {changed: putDraft(a.p_product_id, a.p_field, v, a.p_reason, a.p_request_id, fp), replayed: false, product: pView(a.p_product_id)}; }),
+    discardDrafts: a => net("discardDrafts", () => { staffOnly("owner");
+      const fp = JSON.stringify(["x", a.p_product_id, a.p_field]);
+      if (seen(a.p_request_id, fp)) return {discarded: 0, replayed: true, product: pView(a.p_product_id)};
+      let n = 0; Object.keys(C().drafts[a.p_product_id] || {}).filter(f => !a.p_field || f === a.p_field).forEach(f => {
+        const live = liveP(a.p_product_id)[f]; if (putDraft(a.p_product_id, f, live, "Draft discarded", a.p_request_id, fp)) n++; });
+      return {discarded: n, replayed: false, product: pView(a.p_product_id)}; }),
+    bulkPrices: a => net("bulkPrices", () => { staffOnly("owner");
+      if (!["amount", "percent"].includes(a.p_mode)) throw dbErr("Choose an amount or a percentage");
+      if (!a.p_amount) throw dbErr("Give the amount to add or take away");
+      if (!(a.p_reason || "").trim()) throw dbErr("Say why the prices are changing");
+      const ids = [...new Set(a.p_product_ids)].sort((x, y) => x - y), fp = JSON.stringify(["b", ids, a.p_mode, a.p_amount, a.p_reason.trim()]);
+      if (seen(a.p_request_id, fp)) return {changed: C().edits.filter(e => e.request_id === a.p_request_id).length, replayed: true};
+      const plan = ids.map(id => { const d = C().drafts[id] || {}, base = has(d, "price") ? d.price : liveP(id).price;
+        const np = a.p_mode === "amount" ? Math.round((base + a.p_amount) * 100) / 100 : Math.round(base * (1 + a.p_amount / 100) * 100) / 100;
+        if (np <= 0) throw dbErr(liveP(id).name + " would cost GH₵0 or less: no price can be zero or below"); return [id, np]; });
+      let n = 0; plan.forEach(([id, np]) => { if (putDraft(id, "price", np, a.p_reason, a.p_request_id, fp)) n++; });
+      return {changed: n, replayed: false}; }),
+    draftCategory: a => net("draftCategory", () => { staffOnly("owner");
+      const c = C().categories.find(x => x.id === a.p_category_id); if (!c) throw dbErr("Unknown category");
+      if (!["note", "sort_order", "listed"].includes(a.p_field)) throw dbErr("Unknown category field: " + a.p_field);
+      const d = C().catDrafts[c.id] = C().catDrafts[c.id] || {}, v = typeof a.p_value === "string" ? a.p_value.trim() || null : a.p_value;
+      if (JSON.stringify(v) === JSON.stringify(c[a.p_field])) delete d[a.p_field]; else d[a.p_field] = v;
+      C().edits.push({id: C().edits.length + 1, category_id: c.id, field: a.p_field, old_value: null, new_value: v, edited_at: stamp(), edited_by: me().full_name, request_id: a.p_request_id, fp: "c"});
+      return {changed: true, replayed: false}; }),
+    history: a => net("history", () => { staffOnly("owner", "sales", "finance");
+      return {edits: C().edits.filter(e => e.product_id === a.p_product_id).slice().reverse().map(e => ({id: e.id, field: e.field, old_value: e.old_value,
+        new_value: e.new_value, live_value: e.live_value, reason: e.reason, edited_at: e.edited_at, edited_by: e.edited_by,
+        release_no: (C().releases.find(r => r.included.some(i => i.edit_id === e.id)) || {}).release_no || null})), live_changes: []}; }),
+    preview: () => net("preview", () => { staffOnly("owner", "sales", "finance");
+      const s = snap(true); return {catalogue: s, changes: diff(liveRel().catalogue, s), draft_count: draftCount()}; }),
+    publish: a => net("publish", () => { staffOnly("owner");
+      if (!(a.p_note || "").trim()) throw dbErr("Add a short note saying what this release changes");
+      const prior = C().releases.find(r => r.request_id === a.p_request_id);
+      if (prior) { if (prior.fp !== a.p_note.trim()) throw dbErr("This request id was already used for a different release"); return {release_no: prior.release_no, replayed: true}; }
+      if (!draftCount()) throw dbErr("Nothing to publish: no changes are waiting");
+      const included = [];
+      Object.entries(C().drafts).forEach(([id, d]) => Object.keys(d).forEach(f => included.push({target: "product", id: +id, field: f, edit_id: C().editIds[id + ":" + f]})));
+      return {release_no: makeRelease(snap(true), included, a.p_note.trim(), null, a.p_request_id, a.p_note.trim()), replayed: false}; }),
+    bringBack: a => net("bringBack", () => { staffOnly("owner");
+      if (!(a.p_reason || "").trim()) throw dbErr("Say why this release is being brought back");
+      const src = C().releases.find(r => r.release_no === a.p_release_no); if (!src) throw dbErr("There is no release " + a.p_release_no);
+      if (JSON.stringify(src.catalogue) === JSON.stringify(liveRel().catalogue)) throw dbErr("Release " + a.p_release_no + " is what the website shows already");
+      return {release_no: makeRelease(src.catalogue, [], "Brought back release " + src.release_no + ": " + a.p_reason.trim(), src.release_no, a.p_request_id, "b"), replayed: false}; }),
+    releases: a => net("releases", () => { staffOnly("owner", "sales", "finance");
+      return C().releases.slice().reverse().slice(0, a.p_limit || 30).map(r => { const q = C().requests.find(x => x.release_no === r.release_no);
+        return {release_no: r.release_no, note: r.note, published_at: r.published_at, published_by: r.published_by, brought_back_from: r.brought_back_from,
+          change_count: r.included.length, status: r.release_no === C().live ? "live" : q ? q.status : "earlier", superseded_by: q ? q.superseded_by || null : null}; }); }),
+    setNotice: a => net("setNotice", () => { staffOnly("owner");
+      const msg = (a.p_message || "").trim().replace(/\s+/g, " ") || null;
+      if (a.p_on && !msg) throw dbErr("Write the notice first");
+      if (msg && msg.length > 140) throw dbErr("The notice can be at most 140 characters");
+      if (a.p_on && a.p_ends_at && new Date(a.p_ends_at) <= new Date()) throw dbErr("The end time must be in the future");
+      if (!C().noticeChanges.some(x => x.request_id === a.p_request_id)) {
+        C().noticeChanges.push({request_id: a.p_request_id, on: a.p_on, message: msg});
+        Object.assign(C().notice, {message: msg || C().notice.message, is_on: a.p_on, ends_at: a.p_on ? a.p_ends_at : null, set_at: stamp()}); }
+      return webStatus(); }),
+    recordBackup: a => net("recordBackup", () => { staffOnly("owner");
+      if (!(a.p_evidence || "").trim()) throw dbErr("Describe the evidence: where the copy is, what was checked");
+      if (!C().backups.some(b => b.request_id === a.p_request_id))
+        C().backups.push({kind: a.p_kind, passed: a.p_passed, happened_at: a.p_happened_at, evidence: a.p_evidence.trim(), request_id: a.p_request_id});
+      return webStatus(); }),
+    webStatus: () => net("webStatus", () => { staffOnly("owner", "sales", "finance"); return webStatus(); }),
     sendCode: email => net("sendCode", () => { db.codeFor = email; }),
     verifyCode: (email, code) => net("verifyCode", () => {
       if (code !== "123456" || email !== db.codeFor) throw new Error("Token has expired or is invalid");
@@ -714,7 +873,12 @@ RPC_PASS_THROUGH = {  # Back Office api method -> database function (sb.rpc(name
     "refundPayment": "refund_payment", "addNote": "add_invoice_note", "searchNotes": "search_notes",
     # Phase 2.3: every credit note call the screens make.
     "creditOptions": "credit_note_options", "issueCredit": "issue_credit_note", "cancelCredit": "cancel_credit_note",
-    "creditDoc": "credit_note_document", "creditPrint": "credit_note_print", "setCreditSwitch": "set_credit_notes_switch"}
+    "creditDoc": "credit_note_document", "creditPrint": "credit_note_print", "setCreditSwitch": "set_credit_notes_switch",
+    # Catalogue pull request 1: every catalogue call the screens make.
+    "draftProduct": "draft_product_change", "discardDrafts": "discard_product_drafts", "bulkPrices": "draft_bulk_price_change",
+    "draftCategory": "draft_category_change", "history": "product_history", "publish": "publish_release",
+    "bringBack": "bring_back_release", "releases": "release_list", "setNotice": "set_site_notice",
+    "recordBackup": "record_backup_event"}
 
 
 def _rpc_inputs():
@@ -748,6 +912,7 @@ RPC_CONTRACT_JS = r"""
     t === "text" ? typeof v === "string"
     : t === "uuid" ? typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
     : t === "date" ? typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
+    : t === "timestamptz" ? typeof v === "string" && !isNaN(Date.parse(v))
     : t === "boolean" ? typeof v === "boolean"
     : t === "integer" || t === "bigint" ? Number.isInteger(v)
     : t === "numeric" ? typeof v === "number"
@@ -3310,4 +3475,317 @@ def test_c13_credit_screens_fit_a_phone(browser, width):
     page.click("#ccOpen"); page.fill("#ccWhy", "x"); page.click("#ccNext"); assert fits()
     page.click("#cvInv"); page.wait_for_selector("#issuedSec:not([hidden])"); assert fits()
     page.evaluate("location.hash = '#/'"); page.wait_for_selector("#cnSwitch:not([hidden])"); assert fits()
+    assert not errors
+
+
+# ==============================================================================
+# Catalogue pull request 1 ("TCP Catalogue and Publishing Design (v1.3)"):
+#   K01  the Catalogue tab lists every product with its live price; Home
+#        shows nothing extra while nothing waits (apart from backups)
+#   K02  the owner drafts a price (a reason is required); the draft shows
+#        beside the live price; invoices still use the live price
+#   K03  three edits then publish: the history keeps every edit; the release
+#        waits ("queued"), and the website and invoices keep today's prices
+#   K04  a second Publish replaces a waiting release; bring back an earlier one
+#   K05  several prices at once: preview, all saved as drafts with one reason
+#   K06  a dropped answer: the retry uses the SAME request id (one edit only)
+#   K07  sales and finance can look but have no form, no Publish, no notice
+#   K08  the emergency notice and the backup records (owner)
+#   K09  the preview shows hidden prices, On request and Unavailable as
+#       customers would see them; category notes and listing
+#   K10  fits a 360 px and a 390 px phone
+# ==============================================================================
+def _cat(browser, route="#/catalogue", who=None, width=390):
+    page, errors = _bo(browser, width=width, route=route, staff=TEAM, users=[OWNER, FIN, SALES], who=who)
+    page.wait_for_selector("#catV:not([hidden]), #webV:not([hidden]), #homeV:not([hidden])")
+    return page, errors
+
+
+def _cat_loaded(page):
+    page.wait_for_selector("#catRows .dk-prod")
+
+
+def _open_prod(page, site_id):
+    pid = BY_SITE[site_id]["id"]
+    # Into the middle of the screen first: the tab bar is fixed along the
+    # bottom, and a row just above it could otherwise sit under it.
+    page.eval_on_selector(f'[data-pid="{pid}"]', "el => el.scrollIntoView({block: 'center'})")
+    page.click(f'[data-pid="{pid}"]')
+    page.wait_for_selector("#prodBox:not([hidden])")
+    page.wait_for_function("document.querySelector('#pHist').innerHTML !== ''")
+    return pid
+
+
+def test_k01_catalogue_lists_every_product(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    assert page.locator("#catRows .dk-prod").count() == len(DB_PRODUCTS)
+    text = page.text_content("#catRows")
+    for p in DB_PRODUCTS:
+        assert p["name"] in text
+    assert "GH₵75.00" in text and "Sold by the piece. Each rod is 30 ft long." in text
+    assert "Every product as invoices and the website use it now" in page.text_content("#catInfo")
+    assert page.is_visible("#bulkOpen") and not page.is_visible("#catToWeb")
+    # Home: no catalogue rows while nothing waits; only the backup warnings.
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_selector("#hWeb:not([hidden])")
+    rows = page.text_content("#hWebRows")
+    assert "not yet published" not in rows and "No backup has been recorded yet" in rows
+    assert not errors
+
+
+def test_k02_price_draft_needs_a_reason_and_changes_nothing_live(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    pid = _open_prod(page, "c1")
+    page.fill("#pPrice", "78")
+    assert page.is_visible("#pWhyBox")
+    page.click("#pSave")
+    assert "Say why the price is changing" in page.text_content("#pErr")
+    page.fill("#pWhy", "Supplier increase")
+    page.click("#pSave")
+    page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft (1 change)')")
+    row = page.text_content(f'[data-pid="{pid}"]')
+    assert "GH₵75.00" in row and "GH₵78.00" in row and "Draft" in row
+    assert "1 change saved as drafts" in page.text_content("#catInfo")
+    assert page.is_visible("#catToWeb")
+    hist = page.text_content("#pHist")
+    assert "Price: GH₵75.00 → GH₵78.00" in hist and "Supplier increase" in hist and "not in a release" in hist
+    # Invoices still use the live price: the invoice form's product list.
+    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == 75
+    page.evaluate("location.hash = '#/new'")
+    page.wait_for_selector("#start:not([hidden])")
+    page.click("#blankBtn")
+    page.wait_for_selector("#form:not([hidden])")
+    opts = page.eval_on_selector_all("#addSel option", "els => els.map(e => e.textContent)")
+    assert any("Supacem 32.5R" in o and "75.00" in o for o in opts), opts
+    # Home tells the owner something waits.
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_function("document.querySelector('#hWebRows').textContent.includes('1 catalogue change not yet published')")
+    assert not errors
+
+
+def test_k03_history_publish_waits_and_nothing_goes_live(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    pid = _open_prod(page, "c1")
+    for price, why in [("78", "Supplier increase"), ("80", "Supplier revised"), ("82", "Transport cost")]:
+        page.fill("#pPrice", price); page.fill("#pWhy", why); page.click("#pSave")
+        page.wait_for_function(f"document.querySelector('#catRows').textContent.includes('GH₵{price}.00')")
+    # Another field: availability, with no reason needed.
+    page.select_option("#pAvail", "on_request"); page.click("#pSave")
+    page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
+    hist = page.text_content("#pHist")
+    for h in ["GH₵75.00 → GH₵78.00", "GH₵78.00 → GH₵80.00", "GH₵80.00 → GH₵82.00", "Availability: Available → On request"]:
+        assert h in hist, h
+    # Website: the changes waiting are the database's own list.
+    page.click("#catToWeb")
+    page.wait_for_selector("#webV:not([hidden])")
+    page.wait_for_selector("#wPubBox:not([hidden])")
+    ch = page.text_content("#wChanges")
+    assert "Supacem 32.5R · Price" in ch and "GH₵75.00 → GH₵82.00" in ch and "On request" in ch
+    assert "shows release 1" in page.text_content("#wLive")
+    assert "not connected yet" in page.text_content("#webV")
+    page.click("#wPublish")
+    assert "short note" in page.text_content("#wErr")
+    page.fill("#wNote", "Supacem up")
+    page.click("#wPublish")
+    page.wait_for_function("document.querySelector('#wPubMsg').textContent.startsWith('Release 2 made. It is waiting')")
+    assert "Release 2 is waiting" in page.text_content("#wWait")
+    rels = page.text_content("#wRels")
+    assert "Release 2" in rels and "Waiting" in rels and "On the website" in rels
+    # Nothing live changed: the stand-in's live price, and release 1 still live.
+    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == 75
+    assert page.evaluate("__db.cat.live") == 1
+    # The edit in effect at Publish is in release 2; the earlier ones not.
+    page.evaluate("location.hash = '#/catalogue'"); _cat_loaded(page); _open_prod(page, "c1")
+    hist = page.text_content("#pHist")
+    assert hist.count("in release 2") == 2 and hist.count("not in a release") == 2, hist
+    assert not errors
+
+
+def test_k04_second_publish_replaces_and_bring_back(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    for site_id, price in [("c2", "105"), ("c3", "115")]:  # c2 is GH₵100 live since 29 Nov 2026
+        _open_prod(page, site_id)
+        page.fill("#pPrice", price); page.fill("#pWhy", "Supplier"); page.click("#pSave")
+        page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
+        page.click("#pClose")
+        page.evaluate("location.hash = '#/website'")
+        page.wait_for_selector("#wPubBox:not([hidden])")
+        page.fill("#wNote", f"{site_id} up"); page.click("#wPublish")
+        page.wait_for_function("document.querySelector('#wPubMsg').textContent.includes('It is waiting')")
+        page.evaluate("location.hash = '#/catalogue'"); _cat_loaded(page)
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_function("document.querySelector('#wRels').textContent.includes('Release 3')")
+    rels = page.text_content("#wRels")
+    assert "Replaced by a newer release (3)" in rels, rels
+    assert page.evaluate("__db.cat.requests.map(r => r.status).join(',')") == "superseded,queued"
+    # Bring back release 2: a reason is needed; a new release 4 is made.
+    page.click('[data-back="2"]')
+    page.click("#wBackYes")
+    assert "Give a reason" in page.text_content("#wBackErr")
+    page.fill("#wBackWhy", "c3 change was wrong")
+    page.click("#wBackYes")
+    page.wait_for_function("document.querySelector('#wRelMsg').textContent.startsWith('Release 4 made with release 2')")
+    assert page.evaluate("__db.cat.releases.at(-1).brought_back_from") == 2
+    # Release 1 is on the website: it can't be "brought back".
+    assert page.locator('[data-back="1"]').count() == 0
+    assert not errors
+
+
+def test_k05_several_prices_at_once(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    page.click("#bulkOpen")
+    page.wait_for_selector("#bulkBox:not([hidden])")
+    page.check('[data-bcat="Cement"]')
+    page.fill("#bAmt", "5")
+    prev = page.text_content("#bulkShow")
+    assert "GH₵75.00 → GH₵80.00" in prev and "GH₵120.00 → GH₵125.00" in prev
+    page.click("#bulkSave")
+    assert "Say why" in page.text_content("#bulkErr")
+    page.fill("#bWhy", "Supplier increase")
+    page.click("#bulkSave")
+    page.wait_for_function("document.querySelector('#catMsg').textContent.startsWith('4 prices saved as drafts')")
+    assert "4 changes saved as drafts" in page.text_content("#catInfo")
+    # A percentage on the rods by the ton, from their live price.
+    page.click("#bulkOpen")
+    page.check('[data-bcat="Iron Rods (Per Ton)"]')
+    page.check('input[name="bmode"][value="percent"]')
+    page.fill("#bAmt", "10"); page.fill("#bWhy", "Steel up 10%")
+    assert "GH₵6,800.00 → GH₵7,480.00" in page.text_content("#bulkShow")
+    page.click("#bulkSave")
+    # 7 sizes by the ton since 29 Nov 2026 (20 mm added).
+    page.wait_for_function("document.querySelector('#catMsg').textContent.startsWith('7 prices saved as drafts')")
+    assert page.evaluate("__db.cat.drafts[%d].price" % BY_SITE["j1"]["id"]) == 7480
+    assert not errors
+
+
+def test_k06_dropped_answer_retries_with_the_same_request_id(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    _open_prod(page, "c4")
+    page.fill("#pPrice", "130"); page.fill("#pWhy", "Waterproof up")
+    page.evaluate("__db.dropReply = 1")
+    page.click("#pSave")
+    page.wait_for_function("document.querySelector('#pErr').textContent.includes('no connection')")
+    assert page.evaluate("__db.cat.edits.length") == 1   # the database did it
+    page.click("#pSave")
+    page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
+    assert page.evaluate("__db.cat.edits.length") == 1, "the retry made a second edit"
+    ids = page.evaluate("__db.cat.edits.map(e => e.request_id)")
+    assert len(set(ids)) == 1
+    # Publish too: a dropped answer, then the retry, gives one release.
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("#wPubBox:not([hidden])")
+    page.fill("#wNote", "Waterproof up")
+    page.evaluate("__db.dropReply = 1")
+    page.click("#wPublish")
+    page.wait_for_function("document.querySelector('#wErr').textContent.includes('no connection')")
+    page.click("#wPublish")
+    page.wait_for_function("document.querySelector('#wPubMsg').textContent.startsWith('Release 2 made')")
+    assert page.evaluate("__db.cat.releases.length") == 2
+    assert not errors
+
+
+@pytest.mark.parametrize("who", ["sales", "finance"])
+def test_k07_other_roles_look_but_cannot_change(browser, who):
+    page, errors = _cat(browser, who=SALES if who == "sales" else FIN)
+    _cat_loaded(page)
+    assert not page.is_visible("#bulkOpen") and page.locator("[data-ecat]").count() == 0
+    _open_prod(page, "c1")
+    assert not page.is_visible("#pSave") and page.is_disabled("#pPrice")
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("#webV:not([hidden])")
+    page.wait_for_function("document.querySelector('#wLive').textContent.includes('release 1')")
+    assert not page.is_visible("#wPubBox") and not page.is_visible("#nEdit") and not page.is_visible("#bkEdit")
+    assert page.locator("[data-back]").count() == 0
+    # And the database refuses them anyway.
+    err = page.evaluate("""() => TCPDeskApi.draftProduct({p_product_id: 1, p_field: 'price', p_value: 99, p_reason: 'x',
+        p_request_id: crypto.randomUUID()}).then(() => 'saved', e => e.message)""")
+    assert "role cannot do this" in err
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_selector("#homeV:not([hidden])")
+    assert not page.is_visible("#hWeb")
+    assert not errors
+
+
+def test_k08_notice_and_backups(browser):
+    page, errors = _cat(browser, route="#/website")
+    page.wait_for_selector("#nEdit:not([hidden])")
+    assert "No notice is on" in page.text_content("#nState")
+    page.click("#nOn")
+    assert "Write the notice first" in page.text_content("#nErr")
+    page.fill("#nText", "No deliveries today: roads closed")
+    assert page.text_content("#nCount") == "33 of 140"
+    page.click("#nOn")
+    page.wait_for_function("document.querySelector('#nMsg2').textContent.startsWith('Notice saved. It is not on the website yet')")
+    assert "Saved and switched on: “No deliveries today: roads closed”" in page.text_content("#nState")
+    # Plain on the screen: the notice is not public yet; records are not backups.
+    assert "Saving it here does not show it to customers today" in page.text_content("#webV")
+    assert "These are records, not backups" in page.text_content("#webV")
+    assert page.is_visible("#nOff")
+    page.click("#nOff")
+    page.wait_for_function("document.querySelector('#nMsg2').textContent === 'Notice switched off.'")
+    assert "No notice is on" in page.text_content("#nState")
+    # Backups: three states, each warned about until recorded.
+    st = page.text_content("#bkStates")
+    assert st.count("Never") == 3 and "No restore test has been recorded yet" in st
+    page.click("#bkSave")
+    assert "Describe the evidence" in page.text_content("#bkErr")
+    page.fill("#bkEv", "Weekly copy tcp-2026-11-28.dump, on the owner's laptop")
+    page.click("#bkSave")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup made: recorded (a record only')")
+    st = page.text_content("#bkStates")
+    assert "Passed" in st and "tcp-2026-11-28.dump" in st and "No backup has been recorded yet" not in st
+    page.select_option("#bkKind", "verified")
+    page.check('input[name="bkok"][value="no"]')
+    page.fill("#bkWhen", "2026-11-28T09:00")
+    page.fill("#bkEv", "Payments row count differed")
+    page.click("#bkSave")
+    page.wait_for_function("document.querySelector('#bkMsg').textContent.startsWith('Backup verified: recorded')")
+    assert "The last backup check failed" in page.text_content("#bkStates")
+    assert not errors
+
+
+def test_k09_preview_shows_what_customers_would_see(browser):
+    page, errors = _cat(browser)
+    _cat_loaded(page)
+    for site_id, setup in [("c2", lambda: page.uncheck("#pShow")), ("c3", lambda: page.select_option("#pAvail", "on_request")),
+                           ("c4", lambda: page.select_option("#pAvail", "unavailable")), ("i8", lambda: page.uncheck("#pListed"))]:
+        _open_prod(page, site_id); setup(); page.click("#pSave")
+        page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
+    page.click("[data-ecat='2']")
+    page.fill("#cNote", "Sold by the piece. 30 ft each.")
+    page.click("#cSave")
+    page.wait_for_function("document.querySelector('#catMsg').textContent.includes('saved as a draft')")
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("#wPubBox:not([hidden])")
+    page.click("#wPrevBtn")
+    pv = page.text_content("#wPrev")
+    assert "Supacem 42.5R" in pv and "Call for price" in pv
+    assert "On request" in pv and "Currently unavailable" in pv
+    assert "Binding wire" not in pv
+    assert "Sold by the piece. 30 ft each." in pv
+    assert "GH₵75.00" in pv
+    assert not errors
+
+
+@pytest.mark.parametrize("width", [360, 390])
+def test_k10_catalogue_screens_fit_a_phone(browser, width):
+    page, errors = _cat(browser, width=width)
+    fits = lambda: page.evaluate("document.documentElement.scrollWidth") <= width
+    _cat_loaded(page); assert fits()
+    _open_prod(page, "i1"); assert fits()
+    page.fill("#pPrice", "105"); assert fits()
+    page.click("#bulkOpen"); page.check('[data-bcat="Cement"]'); page.fill("#bAmt", "5"); assert fits()
+    for sel in ["#bulkSave", "#bulkNo", ".dk-prod >> nth=0"]:
+        assert page.locator(sel).bounding_box()["height"] >= 44, sel
+    page.evaluate("location.hash = '#/website'"); page.wait_for_selector("#nEdit:not([hidden])"); assert fits()
+    tabs = page.locator("#tabs a")
+    assert tabs.count() == 5
+    for i in range(5):
+        assert tabs.nth(i).bounding_box()["height"] >= 44
     assert not errors
