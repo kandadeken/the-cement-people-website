@@ -45,7 +45,7 @@ select tcp_test.fails($$insert into public.payments (receipt_no, invoice_id, kin
 set role authenticated;
 
 -- The right amount recorded as a new payment.
-select public.record_payment(1, 5000, 'mobile_money', 'MOMO-123');   -- TCP-RCT-0003
+select public.record_payment(1, 5000, 'mobile_money', 'MOMO-124');   -- TCP-RCT-0003 (R0: each payment its own reference)
 select tcp_test.ok((select balance from public.invoice_summary where id = 1) = 6000.00, 'balance 6,000');
 select public.record_payment(1, 6000, 'cash');                       -- TCP-RCT-0004
 select tcp_test.ok((select status from public.invoice_summary where id = 1) = 'paid', 'paid in full');

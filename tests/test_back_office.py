@@ -236,7 +236,21 @@ STANDIN = r"""
     credits: [], creditLines: [], creditCancels: [], creditSwitch: {on: false, changes: []},
     offline: false, offlineOnce: 0, dropReply: 0, expired: false, calls: [], session: null,
     signOutFns: [], inAuthCallback: false, lockViolations: [],
+    bankOpen: false,   // R0: no business bank account yet (tcp_private.bank_receipts_allowed)
   };
+  // R0 (20261201200000), as tcp_private.check_new_payment: every new payments
+  // row meets it, whichever function writes it.
+  const refKey = r => String(r || "").replace(/\s/g, "").toLowerCase() || null;
+  const checkNewPayment = r => {
+    if (r.method === "bank_transfer" && (r.kind === "payment" || r.kind === "refund") && !db.bankOpen)
+      throw dbErr("Bank transfers cannot be recorded yet: TCP's business bank account is not set up. If the money came by Mobile Money or cash, record it that way.");
+    if (r.kind === "payment" && (r.method === "mobile_money" || r.method === "bank_transfer")) {
+      if (!refKey(r.reference)) throw dbErr(r.method === "mobile_money" ? "Enter the MoMo transaction ID: every Mobile Money receipt needs it."
+        : "Enter the bank reference: every bank-transfer receipt needs it.");
+      const used = db.payments.find(p => p.kind === "payment" && p.method === r.method && refKey(p.reference) === refKey(r.reference)
+        && !db.payments.some(c => c.reverses_payment_id === p.id && c.kind === "correction"));
+      if (used) throw dbErr(`That reference is already on receipt ${used.receipt_no}. Each payment has its own transaction ID: check it and try again.`);
+    } };
   // Like Supabase: the sign-out notice is delivered while the sign-in lock is
   // held. Any call made during it is recorded as a violation (on a real
   // phone it can freeze the page).
@@ -579,6 +593,7 @@ STANDIN = r"""
       if (!a.p_paid_on || a.p_paid_on > today) throw dbErr("A payment date cannot be in the future");
       const owed = balOf(inv.id);
       if (a.p_amount > owed) throw dbErr(`GH₵ ${a.p_amount.toFixed(2)} is more than the GH₵ ${owed.toFixed(2)} still owed`);
+      checkNewPayment({kind: "payment", method: a.p_method, reference: a.p_reference});
       return addPay({invoice_id: inv.id, kind: "payment", amount: Math.round(a.p_amount * 100) / 100, method: a.p_method, reference: a.p_reference || null,
         paid_on: a.p_paid_on, request_id: a.p_request_id, recorded_by: me().full_name,
         customer_note: noteText(a.p_customer_note), internal_note: noteText(a.p_internal_note)}); }),
@@ -602,6 +617,7 @@ STANDIN = r"""
       if (!a.p_reason || !a.p_reason.trim()) throw dbErr("A reason is needed");
       const before = -db.payments.filter(r => r.reverses_payment_id === o.id && r.kind === "refund").reduce((x, r) => x + r.amount, 0);
       if (before + amt > o.amount + 1e-9) throw dbErr(`Refunds would total GH₵ ${(before + amt).toFixed(2)}, more than the GH₵ ${o.amount.toFixed(2)} paid`);
+      checkNewPayment({kind: "refund", method: a.p_method, reference: a.p_reference});
       return addPay({invoice_id: o.invoice_id, kind: "refund", amount: -amt, method: a.p_method, reference: a.p_reference || null, paid_on: today,
         reverses_payment_id: o.id, reason: a.p_reason.trim(), request_id: a.p_request_id, recorded_by: me().full_name,
         customer_note: noteText(a.p_customer_note), internal_note: noteText(a.p_internal_note)}); }),
@@ -2022,9 +2038,10 @@ def test_p02_amount_and_reference_checks(browser):
         assert msg in page.text_content("#pAmtErr"), typed
         assert not page.locator("#pConfirm").is_visible()
     page.fill("#pAmt", "100")
-    for method, needed in [("mobile_money", "MoMo transaction ID"), ("bank_transfer", "bank reference")]:
-        page.check(f'input[name="pm"][value="{method}"]'); page.fill("#pRef", ""); page.click("#pNext")
-        assert needed in page.text_content("#pErr") and needed in page.text_content("#pRefLabel"), method
+    page.check('input[name="pm"][value="mobile_money"]'); page.fill("#pRef", ""); page.click("#pNext")
+    assert "MoMo transaction ID" in page.text_content("#pErr") and "MoMo transaction ID" in page.text_content("#pRefLabel")
+    # R0: no "Bank transfer" choice while TCP has no business bank account.
+    assert page.locator('input[name="pm"][value="bank_transfer"]').count() == 0
     page.check('input[name="pm"][value="cash"]'); page.fill("#pRef", ""); page.click("#pNext")
     page.wait_for_selector("#pConfirm:not([hidden])"), "cash needs no reference"
     # Over the balance straight to the "database": refused there too.
@@ -2093,10 +2110,10 @@ def test_p05_expired_sign_in_keeps_the_payment_removed_access_clears_it(browser)
     req = page.evaluate("TCPDesk.pay().req")
     assert page.evaluate("TCPDesk.op()") is None, "nothing is kept on the phone while the form is filled in"
     page.evaluate("__db.expired = true")
-    _pay(page, "250", "bank_transfer", "GCB-77")
+    _pay(page, "250", "mobile_money", "MP7701")
     page.wait_for_selector("#signin:not([hidden])")
     kept = page.evaluate("JSON.parse(localStorage.getItem('tcp-desk-op-u-owner'))")
-    assert kept["req"] == req and kept["amount"] == 250 and kept["ref"] == "GCB-77" and kept["type"] == "payment"
+    assert kept["req"] == req and kept["amount"] == 250 and kept["ref"] == "MP7701" and kept["type"] == "payment"
     page.evaluate("__db.expired = false")
     # Signing in by link reloads the page: a true reload, memory gone.
     page.evaluate("sessionStorage.setItem('no-auto-sign-in', '1')"); page.reload()
@@ -2105,8 +2122,8 @@ def test_p05_expired_sign_in_keeps_the_payment_removed_access_clears_it(browser)
     # Straight back to its invoice; the database says it was not recorded,
     # so it is offered again under the same request id.
     page.wait_for_selector("#payForm:not([hidden])")
-    assert page.input_value("#pAmt") == "250.00" and page.input_value("#pRef") == "GCB-77"
-    assert page.is_checked('input[name="pm"][value="bank_transfer"]')
+    assert page.input_value("#pAmt") == "250.00" and page.input_value("#pRef") == "MP7701"
+    assert page.is_checked('input[name="pm"][value="mobile_money"]')
     assert "not recorded" in page.text_content("#pMsg")
     assert page.evaluate("TCPDesk.pay().req") == req
     page.click("#pNext"); page.click("#pYes")
@@ -2288,13 +2305,39 @@ def test_p12_payment_screens_fit_a_phone(browser, width):
     page, errors = _bo(browser, width=width, seed=MIX, route="#/invoice/3", staff=TEAM, users=[OWNER, FIN, SALES], who=FIN)
     fits = lambda: page.evaluate("document.documentElement.scrollWidth") <= width
     page.wait_for_selector("#payBtn:not([hidden])"); assert fits()
-    _open_pay(page); page.check('input[name="pm"][value="bank_transfer"]'); assert fits()
-    page.click("#pFull"); page.fill("#pRef", "GCB-1"); page.click("#pNext"); page.wait_for_selector("#pConfirm:not([hidden])"); assert fits()
+    _open_pay(page); page.check('input[name="pm"][value="mobile_money"]'); assert fits()
+    page.click("#pFull"); page.fill("#pRef", "MP-FIT-1"); page.click("#pNext"); page.wait_for_selector("#pConfirm:not([hidden])"); assert fits()
     page.click("#pYes"); _receipt_shown(page, "TCP-RCT-0003"); assert fits()
     page.click("#rInv"); page.wait_for_selector("#issuedSec:not([hidden])")
     page.click('[data-fix="refund"][data-pid="1"]'); page.wait_for_selector("#fixForm:not([hidden])"); assert fits()
     assert not errors
 
+
+
+def test_p13_r0_references_required_once_and_no_bank_transfers(browser):
+    """R0 (Checkpoint 7): a MoMo reference is required and used once; no bank
+    transfers in or out until TCP's business bank account is set up."""
+    page, errors = _bo(browser, seed=MIX, route="#/invoice/2")
+    _open_pay(page)
+    assert page.locator('input[name="pm"][value="bank_transfer"]').count() == 0
+    _pay(page, "10", "mobile_money", "MP 9001")
+    _receipt_shown(page, "TCP-RCT-0003")
+    page.click("#rInv"); page.wait_for_selector("#issuedSec:not([hidden])")
+    # The same MoMo ID again (spaces and case differ): refused, nothing recorded.
+    _open_pay(page); _pay(page, "10", "mobile_money", "mp9001")
+    page.wait_for_function("document.querySelector('#pMsg').textContent.includes('already on receipt TCP-RCT-0003')")
+    assert page.evaluate("__db.payments.length") == 3
+    # The refund form has no bank choice either.
+    page.goto(BO + "#/invoice/3"); page.wait_for_selector("#issuedSec:not([hidden])")
+    page.click('[data-fix="refund"][data-pid="1"]'); page.wait_for_selector("#fixForm:not([hidden])")
+    assert page.locator('input[name="fm"][value="bank_transfer"]').count() == 0
+    # Straight to the "database": bank payments and bank refunds are refused.
+    for call in ["recordPayment({p_invoice_id: 2, p_amount: 5, p_method: 'bank_transfer', p_reference: 'GCB-9', p_paid_on: '2026-01-10', p_request_id: crypto.randomUUID()})",
+                 "refundPayment({p_payment_id: 1, p_amount: 1, p_method: 'bank_transfer', p_reason: 'x', p_reference: 'GCB-R', p_request_id: crypto.randomUUID()})"]:
+        err = page.evaluate(f"() => TCPDeskApi.{call}.then(() => 'recorded', e => e.message)")
+        assert "business bank account is not set up" in err, (call, err)
+    assert page.evaluate("__db.payments.length") == 3
+    assert not errors
 
 
 def _fix(page, kind, pid, why, amount=None, method="cash", ref=""):

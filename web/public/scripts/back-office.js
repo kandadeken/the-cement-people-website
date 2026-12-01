@@ -1108,7 +1108,9 @@ function openPay(kept){
   const doc=DOC;if(!doc)return;
   // One request id per payment, made when the form opens, kept for every
   // retry (double tap, no connection, lost reply) until it is recorded.
-  PAY=kept?{invoiceId:kept.invoiceId,req:kept.req,amt:(+kept.amount).toFixed(2),method:kept.method,ref:kept.ref||"",date:kept.date||today(),sent:false}
+  // A payment kept from before as a bank transfer: that option is gone for
+  // now (no business bank account, R0), so the method is chosen again.
+  PAY=kept?{invoiceId:kept.invoiceId,req:kept.req,amt:(+kept.amount).toFixed(2),method:kept.method==="bank_transfer"?"":kept.method,ref:kept.ref||"",date:kept.date||today(),sent:false}
     :{invoiceId:doc.id,req:newId(),amt:"",method:"",ref:"",date:today(),sent:false};
   // Notes are never kept on the phone (only in this form while it is open).
   PAY.cnote="";PAY.inote="";$("#pCustNote").value="";$("#pIntNote").value="";
@@ -1165,7 +1167,8 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-fix]");if(
   const pay=(DOC.payments||[]).find(x=>x.id===+b.dataset.pid);if(pay)openFix(b.dataset.fix,pay,null);});
 function openFix(kindName,pay,kept){
   FIX={kind:kindName,pay,req:kept?kept.req:newId(),amt:kept&&kindName==="refund"?(+kept.amount).toFixed(2):"",
-    method:kept&&kindName==="refund"?kept.method:"",ref:kept&&kept.ref||"",why:kept&&kept.reason||"",sent:false,
+    // No bank refunds for now (R0): a kept bank refund chooses its method again.
+    method:kept&&kindName==="refund"&&kept.method!=="bank_transfer"?kept.method:"",ref:kept&&kept.ref||"",why:kept&&kept.reason||"",sent:false,
     cnote:"",inote:""};   // notes are never kept on the phone
   $("#fCustNote").value="";$("#fIntNote").value="";
   showOnly("#fixForm");
