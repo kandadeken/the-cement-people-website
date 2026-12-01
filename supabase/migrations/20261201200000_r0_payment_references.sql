@@ -7,13 +7,15 @@
 -- What changes, for NEW receipts only (nothing stored is touched):
 --   1. A Mobile Money or bank-transfer payment must carry its transaction
 --      reference. Cash needs none.
---   2. A reference already used on a live payment of the same method is
---      refused. Spaces and capital letters are ignored ("MP24 1201" =
---      "mp241201"). Only payments count: a correction copies its original's
---      reference, and that is not a second use. A payment that has been
---      corrected ("recorded wrongly") frees its reference, so the right
---      payment can be recorded with the same MoMo ID, as the Back Office
---      tells staff to do.
+--   2. One live payment per reference, per method: a reference already on
+--      a payment that has not been corrected is refused. Spaces and capital
+--      letters are ignored ("MP24 1201" = "mp241201"). Only payments count:
+--      a correction copies its original's reference, and that is not a
+--      second use. A payment that has been corrected ("recorded wrongly")
+--      frees its reference, so the right payment can be recorded with the
+--      same MoMo ID, as the Back Office tells staff to do. If that one is
+--      corrected too, the reference is free again: at any moment at most
+--      one live payment carries it.
 --   3. While TCP has no business bank account in operation, new
 --      bank-transfer payments and bank-transfer refunds are refused.
 --      Correcting an OLD bank receipt still works (it moves no money).

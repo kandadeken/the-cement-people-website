@@ -1,8 +1,9 @@
 -- R0 (Checkpoint 7): payment references and no bank transfers yet.
 --   A. MoMo and bank payments need a reference; cash does not.
---   B. A reference is used once per method (spaces and case ignored);
---      a correction copying it is fine; once corrected, the right payment
---      may use it again, but only once.
+--   B. One live payment per reference, per method (spaces and case
+--      ignored); a correction copying it is fine; each correction frees the
+--      reference for the next payment, so at most one live payment ever
+--      carries it.
 --   C. No new bank-transfer payment or bank refund while no business bank
 --      account is active; correcting an old bank receipt still works.
 --   D. The rule is in the database: it holds whichever function writes.
@@ -46,11 +47,32 @@ set role authenticated;
 select tcp_test.ok((select reference from public.payments where id = :c1) = 'MP24 1201',
                    'B: the correction carries the original reference');
 -- The payment was recorded wrongly, so the right one may use the same MoMo ID ...
-select tcp_test.ok((public.record_payment(:inv, 250, 'mobile_money', 'MP241201')).id is not null,
-                   'B: after a correction, the right payment can use the same MoMo ID');
--- ... but only once.
+select (public.record_payment(:inv, 250, 'mobile_money', 'MP241201')).id as m1b \gset
+select tcp_test.ok(:m1b is not null, 'B: after a correction, the right payment can use the same MoMo ID');
+-- ... while it is live, nobody else can.
 select tcp_test.fails(format($$select public.record_payment(%s, 250, 'mobile_money', 'MP241201')$$, :inv),
                       'already on receipt');
+-- If the replacement is corrected too, the reference is free again: the rule
+-- is one LIVE payment per reference, not a count of uses.
+reset role;
+set request.jwt.claim.sub = :finance;
+set role authenticated;
+select public.correct_payment(:m1b, 'Wrong invoice as well') \gset
+reset role;
+set request.jwt.claim.sub = :sales;
+set role authenticated;
+select (public.record_payment(:inv, 260, 'mobile_money', 'mp 241201')).id as m1c \gset
+select tcp_test.ok(:m1c is not null, 'B: corrected twice, the third payment may use it');
+select tcp_test.fails(format($$select public.record_payment(%s, 260, 'mobile_money', 'MP241201')$$, :inv),
+                      'already on receipt');
+reset role;   -- the helper is private: count as the database owner
+select tcp_test.ok((select count(*) from public.payments p
+                     where p.kind = 'payment' and tcp_private.reference_key(p.reference) = 'mp241201'
+                       and not exists (select 1 from public.payments c
+                                        where c.reverses_payment_id = p.id and c.kind = 'correction')) = 1,
+                   'B: exactly one live payment carries the reference');
+set request.jwt.claim.sub = :sales;
+set role authenticated;
 -- A refund's reference is its own, never checked against payments.
 reset role;
 set request.jwt.claim.sub = :finance;
