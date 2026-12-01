@@ -138,7 +138,8 @@ Phase 2.1 Design, Payments Ledger and Cancelling Invoices (v1.1)"):
        Cancel invoice
   L07  cancelling an unpaid invoice: reason, confirm, the Cancelled view
        (when, by whom, why), no Share or Record payment, a PDF marked
-       CANCELLED, and it leaves Owed
+       CANCELLED that never says "Total due" (its total is a plain row and
+       the box says nothing is due), and it leaves Owed
   L08  an invoice holding money can't be cancelled (and the "database"
        refuses it); after a full refund it can, keeping its history
   L09  the Payments tab and the Cancel box fit 360 px and 390 px phones
@@ -187,7 +188,8 @@ Implementation Specification (v1.4)"):
   C09  "In credit" and "Credited in full", the In credit list filter, and
        Home's in-credit figure apart from what is owed
   C10  the refund form on an invoice in credit: both figures, the smaller
-       filled in
+       filled in; the refund receipt (screen and PDF) shows "Credited before
+       this receipt" so its figures add up; an earlier receipt does not
   C11  Cancel invoice is replaced while a credit note is active, and comes
        back once they are cancelled
   C12  the PDF (no internal note, backdate reason or staff name; CANCELLED
@@ -615,7 +617,11 @@ STANDIN = r"""
       return {receipt_no: p.receipt_no, kind: p.kind, amount: p.amount, method: p.method, reference: p.reference, paid_on: p.paid_on,
         reason: p.reason || null, reverses_receipt_no: p.reverses_payment_id ? db.payments.find(o => o.id === p.reverses_payment_id).receipt_no : null,
         balance_after: p.balance_after, recorded_by: p.recorded_by, payments_before: earlier.length, ...payNotes(p),
-        paid_before: Math.round(earlier.reduce((a, x) => a + x.amount * 100, 0)) / 100, invoice: doc}; }),
+        paid_before: Math.round(earlier.reduce((a, x) => a + x.amount * 100, 0)) / 100,
+        // As receipt_document (20261201160000): the credit in force when the
+        // receipt was recorded = total - paid before - this - balance after.
+        credited_before: (Math.round(doc.total * 100) - Math.round(earlier.reduce((a, x) => a + x.amount * 100, 0))
+          - Math.round(p.amount * 100) - Math.round(p.balance_after * 100)) / 100, invoice: doc}; }),
     cancel: (id, reason) => net("cancel", () => { staffOnly("owner");
       if (!reason || !reason.trim()) throw new Error("A reason is needed to cancel an invoice");
       const inv = db.invoices.find(i => i.id === id);
@@ -2604,6 +2610,10 @@ def test_l07_cancel_an_unpaid_invoice(browser):
     # The PDF, marked CANCELLED, named so.
     t = _pdf(page)[0][0]
     assert "CANCELLED on" in t and "Customer changed their mind" in t and "TCP-INV-0001" in t
+    # It can never be read as money owed: no "Total due"; the total stays on
+    # record as its own row, and the box says nothing is due.
+    assert "Total due" not in t, t
+    assert "Invoice total (cancelled) GH₵750.00" in t and "Cancelled: nothing due GH₵0.00" in t, t
     with page.expect_download() as d:
         page.click("#pdfBtn")
     assert d.value.suggested_filename == "TCP Invoice TCP-INV-0001 CANCELLED.pdf"
@@ -3379,6 +3389,20 @@ def test_c10_refund_form_in_credit(browser):
     rows = _receipt_shown(page, "TCP-RCT-0002")
     assert rows["Balance after"] == "GH₵0.00"
     assert page.evaluate("TCPDeskApi.__doc(2).status") == "paid"
+    # The refund receipt says what was credited, so its figures add up on the
+    # page (found on tcp-test, TCP-RCT-0017): 950 - 300 - 950 - (-300) = 0.
+    assert rows["Invoice total"] == "GH₵950.00" and rows["Credited before this receipt"] == "−GH₵300.00" \
+        and rows["Paid before this receipt"] == "GH₵950.00", rows
+    t = _receipt_pdf(page)[0][0]
+    for want in ["Invoice TCP-INV-0002 total GH₵950.00", "Credited before this receipt -GH₵300.00",
+                 "Paid before this receipt GH₵950.00", "This refund -GH₵300.00", "Balance after GH₵0.00"]:
+        assert want in t, (want, t)
+    # The first receipt was recorded before the credit note: no credited row,
+    # and it is drawn exactly as before.
+    page.goto(BO + "#/receipt/1")
+    rows1 = _receipt_shown(page, "TCP-RCT-0001")
+    assert "Credited before this receipt" not in rows1, rows1
+    assert "Credited" not in _receipt_pdf(page)[0][0]
     assert not errors
 
 

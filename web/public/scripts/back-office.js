@@ -834,7 +834,7 @@ async function makePdf(doc){
   nb.push(["Terms","All prices are in Ghana cedis (GH₵)."]);
   font("normal",7.5);const noteLines=nb.map(([h,b])=>[h,b.split("\n").flatMap(l=>wrap(l,LW))]);
   const notesH=noteLines.reduce((a,[,b])=>a+tlh+1.5+b.length*tlh+3,0);
-  const rowH=1.2*2+pt(9.5)*1.45,rowsN=2+(discounts.length?1:0),sumH=.5+rowH*rowsN+1.5+3*2+pt(11)*1.45;
+  const rowH=1.2*2+pt(9.5)*1.45,rowsN=2+(discounts.length?1:0)+(cancelled?1:0),sumH=.5+rowH*rowsN+1.5+3*2+pt(11)*1.45;
   if(y+4+Math.max(notesH,sumH)>BOTTOM)newPage();else y+=4;
   let ny=y;
   noteLines.forEach(([h,b])=>{font("bold",7.5,MUTE);txt(h.toUpperCase(),L,ny,{sp:pt(7.5)*.1});ny+=tlh+1.5;
@@ -845,9 +845,14 @@ async function makePdf(doc){
   sumRow("Materials",money(sum(products)),"bold");
   sumRow(pickup?"Customer pickup":free?"Free delivery":"Delivery",delivery.length?money(sum(delivery)):pickup?"Pickup":"Free","semibold");
   if(discounts.length)sumRow("Discount",money(sum(discounts)),"semibold");
+  // A cancelled invoice must never read as money owed: its total stays on
+  // record as a plain row, and the box says nothing is due.
+  if(cancelled)sumRow("Invoice total (cancelled)",money(toP(doc.total)),"semibold");
   sy+=1.5;const gh=3*2+pt(11)*1.45;
-  pdf.setFillColor(INK);pdf.rect(sx,sy,TW,gh,"F");pdf.setFillColor(OCHRE);pdf.rect(sx,sy,1.5,gh,"F");
-  font("bold",11,"#ffffff");txt("Total due",sx+1.5+2.5,sy+3);txt(money(toP(doc.total)),R-2.5,sy+3,{right:1});
+  pdf.setFillColor(INK);pdf.rect(sx,sy,TW,gh,"F");pdf.setFillColor(cancelled?"#b3261e":OCHRE);pdf.rect(sx,sy,1.5,gh,"F");
+  font("bold",11,"#ffffff");
+  if(cancelled){txt("Cancelled: nothing due",sx+1.5+2.5,sy+3);txt(money(0),R-2.5,sy+3,{right:1});}
+  else{txt("Total due",sx+1.5+2.5,sy+3);txt(money(toP(doc.total)),R-2.5,sy+3,{right:1});}
   // -- A cancelled invoice: a cancellation section under everything else,
   //    with the WHOLE reason, however long (wrapped, never cut short). If it
   //    doesn't fit above the footer it starts a new page.
@@ -1230,6 +1235,10 @@ async function showReceipt(id){
   let rd;try{rd=await api.receipt(id);}catch(err){return readFailed(err,"#rMsg");}
   $("#rMsg").textContent=note;
   RDOC={...rd,id};const inv=rd.invoice||{},amt=toP(rd.amount),bal=toP(rd.balance_after),full=rd.kind==="payment"&&bal===0;
+  // What credit notes had taken off the invoice when this receipt was
+  // recorded (0 or missing = none, and no row is shown). With it the figures
+  // add up on the page: total - credited - paid before - this = balance after.
+  const cred=toP(rd.credited_before||0);
   $("#rTitle").textContent=`${RTITLE[rd.kind]||"Receipt"} ${rd.receipt_no}`;
   const row=(k,v)=>v?`<div><span>${k}</span><b>${esc(v)}</b></div>`:"";
   $("#rcpt").innerHTML=`${full?`<span class="dk-paidfull">PAID IN FULL</span>`:""}<div class="dk-sum">
@@ -1242,6 +1251,7 @@ async function showReceipt(id){
     ${row("Reverses",rd.reverses_receipt_no||"")}
     ${row("Reason",rd.reason||"")}
     ${row("Invoice total",money(toP(inv.total)))}
+    ${row("Credited before this receipt",cred?"−"+money(cred):"")}
     ${row("Paid before this receipt",money(toP(rd.paid_before)))}
     ${row("Recorded by",rd.recorded_by||"")}
     <div class="dk-total"><span>Balance after</span><b>${money(bal)}</b></div></div>`;
@@ -1342,6 +1352,9 @@ async function makeReceiptPdf(rd){
   pdf.setFillColor(INK);pdf.rect(sx,sy,TW,.5,"F");sy+=.5;
   const sumRow=(k,v,st)=>{font(st,9.5);txt(k,sx+2.5,sy+1.2);txt(v,R-2.5,sy+1.2,{right:1});sy+=rowH;pdf.setDrawColor(LINE);pdf.setLineWidth(.25);pdf.line(sx,sy,R,sy);};
   sumRow(`Invoice ${inv.invoice_no||""} total`,money(toP(inv.total)),"semibold");
+  // Only when credit notes had reduced the invoice by then (see showReceipt).
+  const cred=toP(rd.credited_before||0);
+  if(cred)sumRow("Credited before this receipt",pmoney(-cred),"semibold");
   sumRow("Paid before this receipt",money(toP(rd.paid_before)),"semibold");
   sumRow(`This ${rd.kind==="payment"?"receipt":rd.kind}`,pmoney(amt),"semibold");
   sy+=1.5;const gh=3*2+pt(11)*1.45;

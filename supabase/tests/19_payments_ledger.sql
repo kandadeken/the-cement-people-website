@@ -36,7 +36,9 @@ select public.save_draft_invoice(null, :kofi, null, null, null, current_date + 3
   '[{"kind":"product","product_id":3,"quantity":10}]'::jsonb) as inv5 \gset
 select public.issue_invoice(:inv1), public.issue_invoice(:inv2), public.issue_invoice(:inv3),
        public.issue_invoice(:inv4), public.issue_invoice(:inv5) \gset
--- D = today. p1 is dated yesterday; p7 the last day of last month.
+-- D = today. p1 is dated yesterday; p7 two days before this month began
+-- (last month, but never "yesterday": on the 1st of a month, yesterday IS
+-- the last day of last month, which made this test fail every 1st).
 select (public.record_payment(:inv1,  400, 'mobile_money',  'MP111222333', current_date - 1)).id as p1 \gset
 select (public.record_payment(:inv1,  300, 'cash',          null,          current_date)).id     as p2 \gset
 select (public.record_payment(:inv2,  500, 'bank_transfer', 'BNK-9',       current_date)).id     as p3 \gset
@@ -44,7 +46,7 @@ select (public.record_payment(:inv2,  200, 'mobile_money',  'MP999',       curre
 select (public.record_payment(:inv3, 1100, 'cash',          null,          current_date)).id     as p5 \gset
 select (public.record_payment(:inv4,  600, 'mobile_money',  'MP600',       current_date)).id     as p6 \gset
 select (public.record_payment(:inv2,  100, 'cash',          null,
-        (date_trunc('month', current_date) - interval '1 day')::date)).id as p7 \gset
+        (date_trunc('month', current_date) - interval '2 days')::date)).id as p7 \gset
 reset role;
 -- Finance: p4 corrected, 100 refunded from p1, p5 refunded in full, p6 corrected.
 set request.jwt.claim.sub = '33333333-3333-3333-3333-333333333333';
