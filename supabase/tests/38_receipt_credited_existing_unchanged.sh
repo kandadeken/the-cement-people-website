@@ -20,7 +20,7 @@ set -euo pipefail
 DB="${TCP_TEST_DB:?run this through run-tests.sh}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OWNER="11111111-1111-1111-1111-111111111111"
-PC="20261202120000"
+PC="20261201160000"
 MIGRATION="$HERE/migrations/${PC}_receipt_credited_before.sql"
 REMOVE="$HERE/rollback/${PC}_receipt_credited_before_remove.sql"
 PSQL=(psql -X -q -t -A -v ON_ERROR_STOP=1 --no-psqlrc -d "$DB")

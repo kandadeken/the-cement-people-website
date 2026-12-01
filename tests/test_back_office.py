@@ -618,7 +618,7 @@ STANDIN = r"""
         reason: p.reason || null, reverses_receipt_no: p.reverses_payment_id ? db.payments.find(o => o.id === p.reverses_payment_id).receipt_no : null,
         balance_after: p.balance_after, recorded_by: p.recorded_by, payments_before: earlier.length, ...payNotes(p),
         paid_before: Math.round(earlier.reduce((a, x) => a + x.amount * 100, 0)) / 100,
-        // As receipt_document (20261202120000): the credit in force when the
+        // As receipt_document (20261201160000): the credit in force when the
         // receipt was recorded = total - paid before - this - balance after.
         credited_before: (Math.round(doc.total * 100) - Math.round(earlier.reduce((a, x) => a + x.amount * 100, 0))
           - Math.round(p.amount * 100) - Math.round(p.balance_after * 100)) / 100, invoice: doc}; }),

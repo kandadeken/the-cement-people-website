@@ -30,7 +30,7 @@
 --   Office then shows no credited row.
 --
 -- Nothing else changes: no table, no stored record, no permission.
--- Removal: supabase/rollback/20261202120000_receipt_credited_before_remove.sql
+-- Removal: supabase/rollback/20261201160000_receipt_credited_before_remove.sql
 -- =============================================================================
 
 create or replace function public.receipt_document(p_payment_id bigint)

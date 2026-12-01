@@ -2,7 +2,7 @@
 -- Receipts show what had been credited before them: removal, prepared in
 -- advance.
 --
--- NOT a migration. Undoes 20261202120000_receipt_credited_before.sql by
+-- NOT a migration. Undoes 20261201160000_receipt_credited_before.sql by
 -- putting receipt_document back exactly as 20261126120000 (credit notes,
 -- Phase 2.3) left it, without the "credited_before" key. Nothing stored
 -- changes either way. The Back Office simply shows no credited row on

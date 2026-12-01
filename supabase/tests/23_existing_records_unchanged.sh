@@ -94,7 +94,7 @@ strip() {
 {
   for i in $INVOICES; do strip "$i"; done
   for p in $RECEIPTS; do
-    # credited_before: added by 20261202120000 (receipts show credit notes);
+    # credited_before: added by 20261201160000 (receipts show credit notes);
     # these receipts have none, so it is 0, checked below.
     run "select 'rct $p ' || (public.receipt_document($p) - 'customer_note' - 'internal_note' - 'recorded_at' - 'internal_note_chain'
                                - 'credited_before')::text;"
