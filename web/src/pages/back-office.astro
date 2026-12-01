@@ -562,7 +562,8 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
         <fieldset class="dk-methods"><legend>How it was paid</legend>
           <label><input type="radio" name="pm" value="mobile_money"> Mobile Money</label>
           <label><input type="radio" name="pm" value="cash"> Cash</label>
-          <label><input type="radio" name="pm" value="bank_transfer"> Bank transfer</label>
+          <!-- No "Bank transfer" for now (R0, 1 December 2026): TCP's business bank account is not set up yet,
+               so the database refuses bank transfers. It comes back in R1, when the new account is active. -->
         </fieldset>
         <label for="pRef" id="pRefLabel">Reference</label>
         <input id="pRef" autocomplete="off">
@@ -600,7 +601,8 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
           <fieldset class="dk-methods"><legend>How it was given back</legend>
             <label><input type="radio" name="fm" value="mobile_money"> Mobile Money</label>
             <label><input type="radio" name="fm" value="cash"> Cash</label>
-            <label><input type="radio" name="fm" value="bank_transfer"> Bank transfer</label>
+            <!-- No "Bank transfer" for now (R0, 1 December 2026): TCP's business bank account is not set up yet,
+                 so the database refuses bank transfers. It comes back in R1, when the new account is active. -->
           </fieldset>
           <label for="fRef" id="fRefLabel">Reference</label>
           <input id="fRef" autocomplete="off">

@@ -34,7 +34,7 @@ reset role;
 set request.jwt.claim.sub = '33333333-3333-3333-3333-333333333333';  -- finance
 set role authenticated;
 select public.record_payment(:partpaid, 300, 'cash');
-select public.record_payment(:paid, 1100, 'mobile_money');
+select public.record_payment(:paid, 1100, 'mobile_money', 'MP-HOME-1');
 reset role;
 
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';  -- owner
