@@ -94,7 +94,10 @@ strip() {
 {
   for i in $INVOICES; do strip "$i"; done
   for p in $RECEIPTS; do
-    run "select 'rct $p ' || (public.receipt_document($p) - 'customer_note' - 'internal_note' - 'recorded_at' - 'internal_note_chain')::text;"
+    # credited_before: added by 20261202120000 (receipts show credit notes);
+    # these receipts have none, so it is 0, checked below.
+    run "select 'rct $p ' || (public.receipt_document($p) - 'customer_note' - 'internal_note' - 'recorded_at' - 'internal_note_chain'
+                               - 'credited_before')::text;"
   done
 } > "/tmp/$OLD.after"
 if ! diff -q "/tmp/$OLD.before" "/tmp/$OLD.after" >/dev/null; then
@@ -102,6 +105,9 @@ if ! diff -q "/tmp/$OLD.before" "/tmp/$OLD.after" >/dev/null; then
   fail "a document changed after the migration (diff above)"
 fi
 [ "$(grep -c . "/tmp/$OLD.after")" = "16" ] && [ "$(echo $RECEIPTS | wc -w)" = "8" ] || fail "expected 8 invoices and 8 receipts compared"
+for p in $RECEIPTS; do
+  [ "$(run "select public.receipt_document($p) ->> 'credited_before';")" = "0.00" ] || fail "receipt $p: no credit notes, so credited_before should be 0.00"
+done
 for i in $INVOICES; do
   [ "$(run "select public.invoice_document($i)->'internal_notes' = '[]'::jsonb
               and not exists (select 1 from jsonb_array_elements(public.invoice_document($i)->'payments') p
