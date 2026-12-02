@@ -15,6 +15,16 @@ ever go into a **throwaway local** Supabase.
 | `acceptance.sh` | The whole routine on two local Supabase projects; run by the "Backup acceptance" GitHub workflow on every pull request that touches `supabase/` |
 | `tcp-backups-workflow.example.yml` | The scheduled job, for the private `tcp-backups` repository (copied there only when Daniel approves) |
 
+**Two triggers.** GitHub's own timer (13:17 and 02:17) never started the job
+on 1-2 December, so Supabase's scheduler also starts it, at 13:45 and 02:45,
+through GitHub's "Run workflow" API (migration `20261202170000`, function
+`tcp_private.start_backup_run`). It needs a GitHub fine-grained token that can
+only start workflows in `tcp-backups`, stored by Daniel in Supabase's Vault as
+`tcp_backup_dispatch_token`; without it the call does nothing ("no_token").
+A run from Supabase skips itself if a good copy was made in the last 3 hours.
+What each call returned is in `cron.job_run_details`; GitHub's answer (204 =
+started) in `net._http_response`.
+
 ## How it is tested
 
 - **Database tests 32 to 34** (`bash supabase/run-tests.sh`): the role's

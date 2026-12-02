@@ -14,7 +14,16 @@
 #   variable AGE_RECIPIENTS          the PUBLIC halves of the two age keys
 #                                    (everyday and paper), space-separated
 #
-# Times: 13:00 and 02:00 Accra time (Accra is on UTC all year).
+# And in Supabase (Project -> Integrations -> Vault), for the second trigger:
+#   secret   tcp_backup_dispatch_token  a GitHub fine-grained token that can
+#                                       only start workflows in tcp-backups
+#                                       (Repository access: tcp-backups only;
+#                                       permission Actions: read and write)
+#
+# Times: GitHub's timer at 13:17 and 02:17 Accra time (Accra is on UTC all
+# year), and Supabase's scheduler at 13:45 and 02:45 (migration
+# 20261202170000), because GitHub's timer never fired on 1-2 December. A
+# scheduler run skips itself if a good copy was made in the last 3 hours.
 # Copies are kept for 90 days; if stored copies pass 350 MB, the 13:00 copy
 # is kept for 14 days instead (TCP Backup Routine, section 3, step 3).
 # If any step fails, GitHub emails the repository owner, and Home turns red.
@@ -23,9 +32,18 @@ name: Backup tcp-test
 
 on:
   schedule:
-    - cron: "0 13 * * *"
-    - cron: "0 2 * * *"
+    - cron: "17 13 * * *"
+    - cron: "17 2 * * *" # 02:17 Accra
+  # Also started by Supabase's scheduler at 02:45 and 13:45, with the slot
+  # (website migration 20261202170000), because GitHub's own timer above never
+  # fired (1-2 December). By hand, leave the slot as "manual".
   workflow_dispatch:
+    inputs:
+      slot:
+        description: Which daily slot this run stands for (Supabase's scheduler sets it; leave "manual" when starting by hand)
+        type: choice
+        options: [manual, "0200", "1300"]
+        default: manual
 
 permissions:
   contents: read
@@ -40,9 +58,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # <run>-<attempt>-<slot>: 1300 or 0200 for the scheduled runs, "manual"
-      # for a run started by hand, so the Back Office's records say which.
-      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event_name != 'schedule' && 'manual' || (github.event.schedule == '0 13 * * *' && '1300' || '0200') }}
+      # <run>-<attempt>-<slot>: 1300 or 0200 for the twice-daily runs (from
+      # GitHub's timer, or from Supabase's scheduler, which passes the slot),
+      # "manual" for a run started by hand, so the Back Office's records say
+      # which. GitHub's slot is worked out from the hour in the schedule line
+      # (" 13 "), so moving the minute never mislabels a run.
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event_name == 'schedule' && (contains(github.event.schedule, ' 13 ') && '1300' || '0200') || inputs.slot || 'manual' }}
       PROJECT_LABEL: tcp-test
     steps:
       # Working folders on the GitHub machine (runner.temp can't be used in
@@ -53,9 +74,27 @@ jobs:
           echo "OUT_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
           echo "TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
 
+      # A run started by Supabase's scheduler does nothing if a good copy was
+      # already made in the last 3 hours (for example by GitHub's own timer,
+      # if it starts working again), so one slot never makes two copies.
+      # Runs started by hand always go ahead.
+      - name: Skip if a good copy was made in the last 3 hours (scheduler runs only)
+        id: recent
+        if: github.event_name == 'workflow_dispatch' && inputs.slot != 'manual' && inputs.slot != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/backup.yml/runs?status=success&created=%3E%3D$since" --jq '.total_count')
+          if [ "$n" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A good copy was made in the last 3 hours ($n run). Nothing to do."
+          fi
+
       # The scripts come from the public website repository's main branch:
       # the same files that were reviewed and tested there.
       - name: Check out the backup scripts
+        if: steps.recent.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           repository: kandadeken/the-cement-people-website
@@ -63,6 +102,7 @@ jobs:
           path: site
 
       - name: Install pg_dump 17 and age
+        if: steps.recent.outputs.skip != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-common age
@@ -71,12 +111,14 @@ jobs:
           echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
 
       - name: Install the Supabase CLI
+        if: steps.recent.outputs.skip != 'true'
         uses: supabase/setup-cli@v1
         with:
           version: 2.122.1
 
       - name: Space used by stored copies, and how long to keep this one
         id: space
+        if: steps.recent.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,10 +126,13 @@ jobs:
                     --jq '[.artifacts[] | select(.expired | not) | .size_in_bytes] | add // 0' | paste -sd+ - | bc)
           echo "stored=$bytes" >> "$GITHUB_OUTPUT"
           days=90
-          if [ "${{ github.event.schedule }}" = "0 13 * * *" ] && [ "$bytes" -gt $((350 * 1024 * 1024)) ]; then days=14; fi
+          # The 13:00-slot copy is the one kept for less time if space runs short.
+          case "$RUN_ID" in *-1300) slot=1300 ;; *) slot=other ;; esac
+          if [ "$slot" = 1300 ] && [ "$bytes" -gt $((350 * 1024 * 1024)) ]; then days=14; fi
           echo "days=$days" >> "$GITHUB_OUTPUT"
 
       - name: Make, encrypt and check the copy
+        if: steps.recent.outputs.skip != 'true'
         env:
           SOURCE_DB_URL: ${{ secrets.TCP_TEST_BACKUP_DB_URL }}
           AGE_RECIPIENTS: ${{ vars.AGE_RECIPIENTS }}
@@ -97,6 +142,7 @@ jobs:
 
       - name: Store the encrypted copy
         id: store
+        if: steps.recent.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: tcp-test-${{ env.RUN_ID }}
@@ -105,9 +151,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0   # already compressed and encrypted
 
-      # Always runs, so a failure is recorded in the Back Office too.
+      # Always runs (unless the run was skipped above), so a failure is
+      # recorded in the Back Office too.
       - name: Record the result in the Back Office
-        if: always()
+        if: always() && steps.recent.outputs.skip != 'true'
         env:
           SOURCE_DB_URL: ${{ secrets.TCP_TEST_BACKUP_DB_URL }}
           UPLOAD_OK: ${{ steps.store.outcome == 'success' }}
