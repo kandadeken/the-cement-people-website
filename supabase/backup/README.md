@@ -27,13 +27,19 @@ Each start is followed in `tcp_private.backup_start_log` (append-only, kept
 apart from `backup_events`): **asked** (`sent` = queued only, `no_token`,
 `no_net`), then **github_answer** (`accepted` = HTTP 204, `rejected`,
 `no_answer`), then **run_seen** (`run_started`, `no_run`, `no_answer`). A
-checker reads GitHub's answers 5 to 35 minutes after each start. Home warns as
-soon as the newest start went wrong; after `run_started`, the job's own
-"created" and "verified" records say whether the copy was made and checked.
+checker reads GitHub's answers 5 to 35 minutes after each start. Each start
+passes its own reference (`start_ref`, "tcp-test-<log id>") to the job, which
+puts it in the run's name, so only that start's own run counts as
+`run_started`. Home warns as soon as the newest start went wrong; after
+`run_started`, the job's own "created" and "verified" records say whether the
+copy was made and checked, and if no checked copy is recorded within an hour
+(and none in the 3 hours before the start), Home warns too. So a run that
+GitHub cancelled while it waited in its queue (a newer start replaces a
+waiting one), that failed, or that never finished cannot disappear silently.
 
 A run from Supabase skips itself only if an encrypted copy was **stored** in
-the last 3 hours (`recent-copy.sh`), so a failed or skipped run never counts
-and a failed backup is always retried.
+the last 3 hours (`recent-copy.sh`, reading every page of the list), so a
+failed or skipped run never counts and a failed backup is always retried.
 
 ## How it is tested
 

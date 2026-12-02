@@ -23,13 +23,21 @@
 --                       no_answer (nothing within 15 minutes)
 --        run_seen       run_started | no_run | no_answer
 --      "sent" only means pg_net queued the request. Whether GitHub accepted
---      it, and whether a run then appeared, are the next two entries.
+--      it, and whether ITS run then appeared, are the next two entries: each
+--      start passes its own reference (start_ref "tcp-test-<log id>") to the
+--      job, which puts it in the run's name ("[start tcp-test-<id>]"), and
+--      the checker looks for exactly that run, never just any run.
 --      After run_started, the job's own "created" and "verified" records in
 --      backup_events say whether the copy was made and passed its checks.
+--      If no checked copy is recorded within an hour of a start (and none in
+--      the 3 hours before it), Home says so: a run that GitHub cancelled
+--      while it waited in its queue (a newer start replaces a waiting one),
+--      failed, or never finished can therefore never disappear silently.
 --   3. A checker, 5 to 35 minutes after each start, that reads GitHub's
 --      answers (net._http_response) and asks GitHub whether a run appeared.
 --   4. Home (website_status) warns as soon as the newest start went wrong:
---      no key, GitHub refused, no answer, or no run.
+--      no key, GitHub refused, no answer, no run, or no checked copy within
+--      an hour.
 --
 -- The key
 --   A GitHub fine-grained token that can only work with Actions in
@@ -61,7 +69,7 @@ $$;
 -- 1. The start log
 -- -----------------------------------------------------------------------------
 create table tcp_private.backup_start_log (
-  id          bigint generated always as identity primary key,
+  id          bigint generated always as identity primary key,  -- also the start's reference
   start_id    bigint references tcp_private.backup_start_log (id),  -- the "asked" entry this follows
   at          timestamptz not null default now(),
   slot        text not null check (slot in ('0200', '1300')),
@@ -135,6 +143,7 @@ as $$
 declare
   token text;
   req   bigint;
+  sid   bigint;
 begin
   if p_slot is null or p_slot not in ('0200', '1300') then
     raise exception 'Unknown backup slot: %', coalesce(p_slot, 'none');
@@ -144,17 +153,23 @@ begin
     insert into tcp_private.backup_start_log (slot, step, outcome) values (p_slot, 'asked', 'no_token');
     return 'no_token';
   end if;
+  -- The log entry's id is taken first: it is this start's reference, passed
+  -- to GitHub so the checker can find exactly this start's run.
+  sid := nextval(pg_get_serial_sequence('tcp_private.backup_start_log', 'id'));
   begin
     execute 'select net.http_post(url := $1, body := $2, headers := $3, timeout_milliseconds := 10000)'
       into req
       using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/dispatches',
-            jsonb_build_object('ref', 'main', 'inputs', jsonb_build_object('slot', p_slot)),
+            jsonb_build_object('ref', 'main', 'inputs',
+                               jsonb_build_object('slot', p_slot, 'start_ref', 'tcp-test-' || sid)),
             tcp_private.github_headers(token);
   exception when undefined_function or invalid_schema_name then
-    insert into tcp_private.backup_start_log (slot, step, outcome) values (p_slot, 'asked', 'no_net');
+    insert into tcp_private.backup_start_log (id, slot, step, outcome) overriding system value
+    values (sid, p_slot, 'asked', 'no_net');
     return 'no_net';
   end;
-  insert into tcp_private.backup_start_log (slot, step, outcome, request_id) values (p_slot, 'asked', 'sent', req);
+  insert into tcp_private.backup_start_log (id, slot, step, outcome, request_id) overriding system value
+  values (sid, p_slot, 'asked', 'sent', req);
   return 'sent';
 end;
 $$;
@@ -179,7 +194,7 @@ begin
   execute 'select net.http_get(url := $1, headers := $2, timeout_milliseconds := 10000)'
     into req
     using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/runs'
-          || '?event=workflow_dispatch&per_page=5&created=%3E%3D'
+          || '?event=workflow_dispatch&per_page=30&created=%3E%3D'
           || to_char(p_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
           tcp_private.github_headers(token);
   return req;
@@ -221,10 +236,11 @@ security definer
 set search_path = ''
 as $$
 declare
-  a     tcp_private.backup_start_log;
-  ans   record;
-  total integer;
-  n     integer := 0;
+  a      tcp_private.backup_start_log;
+  ans    record;
+  run_id text;
+  listed boolean;
+  n      integer := 0;
 begin
   -- GitHub's answer to each start that was sent.
   for a in select l.* from tcp_private.backup_start_log l
@@ -258,15 +274,21 @@ begin
             order by l.id loop
     select * into ans from tcp_private.github_answer(a.request_id);
     if ans.has_answer and ans.status_code = 200 then
+      -- Only THIS start's run counts: its name carries "[start tcp-test-<id>]".
       begin
-        total := (ans.content::jsonb ->> 'total_count')::integer;
+        select r ->> 'id' into run_id
+          from jsonb_array_elements(ans.content::jsonb -> 'workflow_runs') r
+         where r ->> 'display_title' like '%[start tcp-test-' || a.start_id || ']%'
+         limit 1;
+        listed := true;
       exception when others then
-        total := null;
+        listed := false;
       end;
       insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
       values (a.start_id, p_now, a.slot, 'run_seen',
-              case when total > 0 then 'run_started' when total = 0 then 'no_run' else 'no_answer' end,
-              200, case when total is null then 'GitHub''s list of runs could not be read' end);
+              case when not listed then 'no_answer' when run_id is not null then 'run_started' else 'no_run' end,
+              200, case when not listed then 'GitHub''s list of runs could not be read'
+                        when run_id is not null then 'GitHub run ' || run_id end);
       n := n + 1;
     elsif ans.has_answer then
       insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
@@ -327,7 +349,14 @@ begin
   elsif run.outcome = 'no_answer' then
     return format('Could not check whether the %s backup run started', hhmm);
   end if;
-  return null;  -- run_started: the job's own created/verified records take over
+  -- run_started: a checked copy must follow within an hour (or one was
+  -- already made in the 3 hours before, which is why the run skipped itself).
+  if exists (select 1 from public.backup_events e
+              where e.kind = 'verified' and e.passed and e.happened_at >= a.at - interval '3 hours') then
+    return null;
+  end if;
+  return case when a.at < p_now - interval '1 hour'
+              then format('The %s backup run started on GitHub, but no checked copy was recorded within an hour (cancelled in GitHub''s queue, failed, or still running)', hhmm) end;
 end;
 $$;
 

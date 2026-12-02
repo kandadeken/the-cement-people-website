@@ -14,9 +14,10 @@
 #      the key as a Bearer token and GitHub's headers; "sent" is only
 #      "queued": too early, Home says nothing.
 #   D. GitHub refuses (401): "rejected", Home warns with the HTTP status.
-#   E. GitHub accepts (204): the checker asks for runs; one run seen:
-#      "run_started", Home quiet (the job's own records take over).
-#   F. Accepted, but no run appears: "no_run", Home warns.
+#   E. GitHub accepts (204): the checker asks for runs; THIS start's run
+#      (named "[start tcp-test-<id>]") is seen: "run_started".
+#   F. Accepted, but only other runs appear (one started by hand, another
+#      start's): "no_run", Home warns. Never a false "started".
 #   G. No answer within 15 minutes: "no_answer", Home warns.
 #   H. Accepted, but the run list never comes back: run_seen "no_answer".
 #   I. Waiting: no warning before 30 minutes, a warning after.
@@ -27,10 +28,13 @@
 #   N. Nobody but the database owner can use any of it.
 #   O. No schedule without pg_cron.
 #   P. The removal puts Home back as it was and drops everything else.
+#   R. After run_started: no checked copy within an hour (cancelled in
+#      GitHub's queue, failed, or still running) -> Home warns; a checked
+#      copy after the start, or in the 3 hours before it -> quiet.
 #   Q. The job's skip rule (supabase/backup/recent-copy.sh): skip only if an
 #      encrypted copy was stored in the window; a run that stored nothing
 #      (skipped, failed, or another workflow), an expired copy, an older copy
-#      or a different artifact never counts.
+#      or a different artifact never counts; every page of the list is read.
 # =============================================================================
 set -euo pipefail
 DB="${TCP_TEST_DB:?run this through run-tests.sh}"
@@ -82,8 +86,9 @@ S1=$(newest); R1=$(last_call)
 [ "$(q "select count(*) from net.calls_for_test")" = "1" ] || fail "C2 exactly one call to GitHub"
 [ "$(q "select method || ' ' || url from net.calls_for_test where id = $R1")" = "POST https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/dispatches" ] \
   || fail "C3 the call must go to GitHub's Run workflow address for backup.yml in tcp-backups"
-[ "$(q "select body = '{\"ref\": \"main\", \"inputs\": {\"slot\": \"1300\"}}'::jsonb from net.calls_for_test where id = $R1")" = "t" ] \
-  || fail "C4 the body must ask for main with the slot"
+[ "$(q "select body = jsonb_build_object('ref', 'main', 'inputs', jsonb_build_object('slot', '1300', 'start_ref', 'tcp-test-$S1'))
+               from net.calls_for_test where id = $R1")" = "t" ] \
+  || fail "C4 the body must ask for main with the slot and this start's reference: $(q "select body from net.calls_for_test where id = $R1")"
 [ "$(q "select headers ->> 'Authorization' from net.calls_for_test where id = $R1")" = "Bearer github_pat_TEST123" ] \
   || fail "C5 the key must be sent as a Bearer token, spaces trimmed"
 [ "$(q "select headers ->> 'Accept' = 'application/vnd.github+json' and headers ->> 'X-GitHub-Api-Version' = '2022-11-28'
@@ -106,18 +111,20 @@ check >/dev/null
 [ "$(step_of "$S2" github_answer)" = "accepted:204" ] || fail "E1 a 204 should be logged as accepted"
 G2=$(last_call)
 [ "$G2" != "$R2" ] || fail "E2 an accepted start should make the checker ask GitHub for its runs"
-q "select url from net.calls_for_test where id = $G2" | grep -q "/actions/workflows/backup.yml/runs?event=workflow_dispatch&per_page=5&created=%3E%3D20" \
+q "select url from net.calls_for_test where id = $G2" | grep -q "/actions/workflows/backup.yml/runs?event=workflow_dispatch&per_page=30&created=%3E%3D20" \
   || fail "E3 the run question must ask for this workflow's Run-workflow runs since the start: $(q "select url from net.calls_for_test where id = $G2")"
 [ "$(q "select request_id from tcp_private.backup_start_log where start_id = $S2 and step = 'github_answer'")" = "$G2" ] || fail "E4 the log keeps the run question's id"
-answer "$G2" 200 '{"total_count":1,"workflow_runs":[{"id":1}]}'
+answer "$G2" 200 "{\"total_count\":2,\"workflow_runs\":[{\"id\":7,\"display_title\":\"Backup tcp-test\"},{\"id\":8,\"display_title\":\"Backup tcp-test [start tcp-test-$S2]\"}]}"
 check >/dev/null
-[ "$(step_of "$S2" run_seen)" = "run_started:200" ] || fail "E5 one run seen should be logged as run_started"
-[ -z "$(home | grep -i 'backup start\|backup scheduler\|backup run')" ] || fail "E6 a start that worked should not warn: $(home)"
+[ "$(step_of "$S2" run_seen)" = "run_started:200" ] || fail "E5 this start's run seen should be logged as run_started"
+[ "$(q "select detail from tcp_private.backup_start_log where start_id = $S2 and step = 'run_seen'")" = "GitHub run 8" ] || fail "E5b the log names the run"
+[ -z "$(home | grep -i 'backup start\|backup scheduler\|backup run')" ] || fail "E6 a start whose run began should not warn (yet): $(home)"
 
 # ---------------------------------------------- F. accepted, no run
 start 1300 >/dev/null; S3=$(newest); answer "$(last_call)" 204 ''; check >/dev/null
-answer "$(last_call)" 200 '{"total_count":0,"workflow_runs":[]}'; check >/dev/null
-[ "$(step_of "$S3" run_seen)" = "no_run:200" ] || fail "F1 no run seen should be logged as no_run"
+# Only a run started by hand and another start's run: neither is this one.
+answer "$(last_call)" 200 "{\"total_count\":2,\"workflow_runs\":[{\"id\":9,\"display_title\":\"Backup tcp-test\"},{\"id\":10,\"display_title\":\"Backup tcp-test [start tcp-test-$S2]\"}]}"; check >/dev/null
+[ "$(step_of "$S3" run_seen)" = "no_run:200" ] || fail "F1 other runs must not count: no_run"
 home | grep -q "no backup run appeared" || fail "F2 Home should warn that no run appeared: $(home)"
 
 # ---------------------------------------------- G. no answer
@@ -140,6 +147,22 @@ q "select tcp_private.backup_start_problem($S6, now() + interval '31 minutes')" 
 answer "$(last_call)" 204 ''; check >/dev/null
 [ -z "$(q "select tcp_private.backup_start_problem($S6, now() + interval '20 minutes')")" ] || fail "I3 accepted, run not checked yet at 20 minutes is not a warning"
 q "select tcp_private.backup_start_problem($S6, now() + interval '31 minutes')" | grep -q "no run has been seen yet" || fail "I4 accepted with no run check at 31 minutes is a warning"
+
+# ---------------------------------------------- R. a checked copy must follow
+ev() { q "insert into public.backup_events (kind, passed, happened_at, evidence, request_id, request_fingerprint)
+          values ('verified', true, $1, 'test 41', gen_random_uuid(), 'r')" >/dev/null; }
+q "set session_replication_role = replica; delete from public.backup_events" >/dev/null
+[ -z "$(q "select tcp_private.backup_start_problem($S2, now() + interval '50 minutes')")" ] || fail "R1 within the hour, no warning yet"
+q "select tcp_private.backup_start_problem($S2, now() + interval '61 minutes')" | grep -q "no checked copy was recorded within an hour" \
+  || fail "R2 no checked copy an hour after the start must warn (a cancelled run cannot vanish silently)"
+ev "now() + interval '4 minutes'"
+[ -z "$(q "select tcp_private.backup_start_problem($S2, now() + interval '61 minutes')")" ] || fail "R3 a checked copy after the start: no warning"
+q "set session_replication_role = replica; delete from public.backup_events" >/dev/null
+ev "now() - interval '2 hours'"
+[ -z "$(q "select tcp_private.backup_start_problem($S2, now() + interval '61 minutes')")" ] || fail "R4 a checked copy in the 3 hours before (the run skipped itself): no warning"
+q "set session_replication_role = replica; delete from public.backup_events" >/dev/null
+ev "now() - interval '4 hours'"
+q "select tcp_private.backup_start_problem($S2, now() + interval '61 minutes')" | grep -q "no checked copy" || fail "R5 a copy older than the window does not count"
 
 # ---------------------------------------------- J. one entry per step
 before=$(q "select count(*) from tcp_private.backup_start_log")
@@ -199,6 +222,9 @@ decide() { printf '%s' "$1" | bash "$RC" "$since"; }
                           {"name":"tcp-test-222-1-manual","expired":false,"created_at":"2026-12-03T01:00:00Z"}]}')" = "skip" ] \
   || fail "Q6 a hand-made copy in the window also counts: skip"
 if printf '{}' | bash "$RC" >/dev/null 2>&1; then fail "Q7 the time is required"; fi
+# Two pages, as "gh api --paginate" prints them: the copy is on page 2.
+[ "$(decide '{"artifacts":[{"name":"github-pages","expired":false,"created_at":"2026-12-03T02:30:00Z"}]}{"artifacts":[{"name":"tcp-test-333-1-0200","expired":false,"created_at":"2026-12-03T02:21:00Z"}]}')" = "skip" ] \
+  || fail "Q8 every page is read: a copy on page 2 counts"
 
 # ---------------------------------------------- P. removal
 "${PSQL[@]}" -f "$REMOVE" >/dev/null

@@ -30,6 +30,10 @@
 # If any step fails, GitHub emails the repository owner, and Home turns red.
 # =============================================================================
 name: Backup tcp-test
+# A run started by Supabase's scheduler carries its start's reference in its
+# name ("[start tcp-test-<id>]"), so Supabase's checker can find exactly that
+# run (website migration 20261202170000).
+run-name: ${{ inputs.start_ref != '' && inputs.start_ref != null && format('Backup tcp-test [start {0}]', inputs.start_ref) || 'Backup tcp-test' }}
 
 on:
   schedule:
@@ -45,6 +49,11 @@ on:
         type: choice
         options: [manual, "0200", "1300"]
         default: manual
+      start_ref:
+        description: Set by Supabase's scheduler (its start log reference); leave empty when starting by hand
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -92,8 +101,10 @@ jobs:
       # always retried. Runs started by hand always go ahead.
       # A run still in progress: the concurrency group above makes this run
       # wait until it ends, so this check sees its result (stored copy ->
-      # skip; failed -> go). Note GitHub keeps at most one run waiting in a
-      # group: a newer start replaces an older one that is still waiting.
+      # skip; failed -> go). GitHub keeps at most one run WAITING in a group:
+      # a newer start cancels an older one that is still waiting. That is
+      # never silent: Supabase's start log expects a checked copy within an
+      # hour of each start and Home warns if none is recorded.
       - name: Skip if a copy was stored in the last 3 hours (scheduler runs only)
         id: recent
         if: github.event_name == 'workflow_dispatch' && inputs.slot != 'manual' && inputs.slot != ''
@@ -101,7 +112,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          decision=$(gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+          # Every page of the list, not just the newest 100 artifacts.
+          decision=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
                        | bash site/supabase/backup/recent-copy.sh "$since")
           echo "Copies stored since $since: $decision"
           if [ "$decision" = skip ]; then
