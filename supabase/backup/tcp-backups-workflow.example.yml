@@ -113,8 +113,14 @@ jobs:
         run: |
           since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           # Every page of the list, not just the newest 100 artifacts.
-          decision=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
-                       | bash site/supabase/backup/recent-copy.sh "$since")
+          # If the check itself cannot run (GitHub busy, script missing), make
+          # the copy anyway: an extra copy is harmless, a missed one is not.
+          # So this step never fails, and never records a failure on its own.
+          if ! decision=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+                            | bash site/supabase/backup/recent-copy.sh "$since"); then
+            echo "Could not check for a recent copy, so making one anyway."
+            decision=go
+          fi
           echo "Copies stored since $since: $decision"
           if [ "$decision" = skip ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"

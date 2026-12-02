@@ -176,9 +176,14 @@ $$;
 comment on function tcp_private.start_backup_run(text) is
   'Asks GitHub to start the tcp-backups backup job for slot 0200 or 1300 (key: Vault tcp_backup_dispatch_token). Called by pg_cron. "sent" = queued only.';
 
--- Ask GitHub which backup runs started by "Run workflow" since a moment.
+-- Ask GitHub for the backup workflow's 50 newest runs, on every branch and
+-- of every kind. The checker then looks for this start's title in the list.
+-- No filters on purpose: tested on 2 Dec 2026, GitHub's filtered run lists
+-- (by event, branch or created time) left out a run that the plain list
+-- already showed, so a filtered question could wrongly say "no run".
+-- 50 runs is weeks of history at four runs a day.
 -- Returns pg_net's request id, or null if it cannot ask (no key, no pg_net).
-create function tcp_private.ask_github_for_runs(p_since timestamptz)
+create function tcp_private.ask_github_for_runs()
 returns bigint
 language plpgsql
 security definer
@@ -193,9 +198,7 @@ begin
   end if;
   execute 'select net.http_get(url := $1, headers := $2, timeout_milliseconds := 10000)'
     into req
-    using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/runs'
-          || '?event=workflow_dispatch&per_page=30&created=%3E%3D'
-          || to_char(p_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/runs?per_page=50',
           tcp_private.github_headers(token);
   return req;
 exception when undefined_function or invalid_schema_name then
@@ -253,7 +256,7 @@ begin
       -- Accepted. Now ask whether a run appeared (read on the next check).
       insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, request_id)
       values (a.id, p_now, a.slot, 'github_answer', 'accepted', 204,
-              tcp_private.ask_github_for_runs(a.at - interval '2 minutes'));
+              tcp_private.ask_github_for_runs());
       n := n + 1;
     elsif ans.has_answer then
       insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
@@ -364,7 +367,7 @@ $$;
 revoke all on function tcp_private.backup_dispatch_token() from public, anon, authenticated, service_role;
 revoke all on function tcp_private.github_headers(text) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.start_backup_run(text) from public, anon, authenticated, service_role;
-revoke all on function tcp_private.ask_github_for_runs(timestamptz) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.ask_github_for_runs() from public, anon, authenticated, service_role;
 revoke all on function tcp_private.github_answer(bigint) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.check_backup_starts(timestamptz) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.backup_start_problem(bigint, timestamptz) from public, anon, authenticated, service_role;

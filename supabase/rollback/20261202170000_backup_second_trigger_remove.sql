@@ -112,7 +112,7 @@ $$;
 drop function tcp_private.backup_start_problem(bigint, timestamptz);
 drop function tcp_private.check_backup_starts(timestamptz);
 drop function tcp_private.github_answer(bigint);
-drop function tcp_private.ask_github_for_runs(timestamptz);
+drop function tcp_private.ask_github_for_runs();
 drop function tcp_private.start_backup_run(text);
 drop function tcp_private.github_headers(text);
 drop function tcp_private.backup_dispatch_token();

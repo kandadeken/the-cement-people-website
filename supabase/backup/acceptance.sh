@@ -102,6 +102,38 @@ for stmt in "insert into public.customers (code, name) values ('X1', 'x')" "upda
 done
 echo "tcp_backup: reads everything, writes nothing (checked on real Supabase)"
 
+# ---------------------------------------------------------------- 1d. second trigger
+# Migration 20261202170000 on real Supabase: pg_cron and pg_net installed,
+# the four jobs scheduled, Vault read, and a real request to GitHub. With a
+# deliberately FAKE key, GitHub answers 401 and the start is logged as
+# refused: the whole chain (Vault -> pg_net -> GitHub -> checker -> Home)
+# runs for real, and nothing can start a backup.
+step "1d. the second backup trigger on real Supabase"
+home() { "${S[@]}" -c "set request.jwt.claim.sub = '$OWNER'; set role authenticated;" -c "select public.website_status() ->> 'backup_warnings'"; }
+[ "$("${S[@]}" -c "select string_agg(e.extname || '@' || n.nspname, ' ' order by e.extname) from pg_extension e
+                    join pg_namespace n on n.oid = e.extnamespace where e.extname in ('pg_cron', 'pg_net')")" \
+  = "pg_cron@pg_catalog pg_net@extensions" ] || fail "1d1 pg_cron (pg_catalog) and pg_net (extensions) should be installed"
+[ "$("${S[@]}" -c "select string_agg(jobname || ' ' || schedule || ' ' || command, ' | ' order by jobname) from cron.job
+                    where jobname like 'tcp-backup-%' and active")" \
+  = "tcp-backup-check-a 50,55 2,13 * * * select tcp_private.check_backup_starts() | tcp-backup-check-b 0,10,20 3,14 * * * select tcp_private.check_backup_starts() | tcp-backup-start-0200 45 2 * * * select tcp_private.start_backup_run('0200') | tcp-backup-start-1300 45 13 * * * select tcp_private.start_backup_run('1300')" ] \
+  || fail "1d2 the four jobs should be scheduled: $("${S[@]}" -c "select string_agg(jobname || ' ' || schedule, ' | ') from cron.job")"
+[ "$("${S[@]}" -c "select tcp_private.start_backup_run('1300')")" = "no_token" ] || fail "1d3 with no key in Vault: no_token"
+"${S[@]}" -c "select vault.create_secret('github_pat_FAKE_KEY_FOR_ACCEPTANCE', 'tcp_backup_dispatch_token')" >/dev/null
+[ "$("${S[@]}" -c "select tcp_private.start_backup_run('1300')")" = "sent" ] || fail "1d4 with a key in Vault and pg_net: sent"
+SID=$("${S[@]}" -c "select max(id) from tcp_private.backup_start_log where step = 'asked'")
+for i in $(seq 1 30); do
+  [ -n "$("${S[@]}" -c "select 1 from net._http_response r join tcp_private.backup_start_log l on l.request_id = r.id where l.id = $SID")" ] && break
+  sleep 2
+done
+"${S[@]}" -c "select tcp_private.check_backup_starts()" >/dev/null
+GOT=$("${S[@]}" -c "select outcome || ':' || coalesce(http_status::text, '') from tcp_private.backup_start_log where start_id = $SID and step = 'github_answer'")
+[ "$GOT" = "rejected:401" ] || fail "1d5 GitHub should refuse a fake key (401): got '$GOT'"
+home | grep -q "GitHub refused the .* backup start (HTTP 401)" || fail "1d6 Home should say GitHub refused: $(home)"
+[ "$("${S[@]}" -c "select count(*) from tcp_private.backup_start_log t where t::text like '%FAKE_KEY%'")" = "0" ] \
+  || fail "1d7 the key must never be in the log"
+"${S[@]}" -c "delete from vault.secrets where name = 'tcp_backup_dispatch_token'" >/dev/null
+echo "second trigger: pg_cron, pg_net, Vault and a real (refused) GitHub request work on real Supabase"
+
 # ---------------------------------------------------------------- 2-5. scheduled runs
 age-keygen -o "$T/everyday.key" 2>/dev/null; age-keygen -o "$T/paper.key" 2>/dev/null
 export AGE_RECIPIENTS="$(age-keygen -y "$T/everyday.key") $(age-keygen -y "$T/paper.key")"
@@ -112,7 +144,6 @@ scheduled() {  # name make|record [env...]
   env "$@" RUN_ID="$RUNP-$name" STATE_DIR="$T/$name/state" OUT_DIR="$T/$name/out" TARGET_DIR="$T/$name/target" \
     bash "$REPO/supabase/backup/run-scheduled.sh" "$part"
 }
-home() { "${S[@]}" -c "set request.jwt.claim.sub = '$OWNER'; set role authenticated;" -c "select public.website_status() ->> 'backup_warnings'"; }
 
 step "2. a run whose check fails is recorded as failed"
 ! scheduled broken make BACKUP_TEST_BREAK_COPY=1 || fail "2a a damaged copy passed its checks"

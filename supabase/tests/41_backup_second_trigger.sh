@@ -111,8 +111,8 @@ check >/dev/null
 [ "$(step_of "$S2" github_answer)" = "accepted:204" ] || fail "E1 a 204 should be logged as accepted"
 G2=$(last_call)
 [ "$G2" != "$R2" ] || fail "E2 an accepted start should make the checker ask GitHub for its runs"
-q "select url from net.calls_for_test where id = $G2" | grep -q "/actions/workflows/backup.yml/runs?event=workflow_dispatch&per_page=30&created=%3E%3D20" \
-  || fail "E3 the run question must ask for this workflow's Run-workflow runs since the start: $(q "select url from net.calls_for_test where id = $G2")"
+q "select url from net.calls_for_test where id = $G2" | grep -qx "https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/runs?per_page=50" \
+  || fail "E3 the run question must ask for the plain list of this workflow's newest 50 runs: $(q "select url from net.calls_for_test where id = $G2")"
 [ "$(q "select request_id from tcp_private.backup_start_log where start_id = $S2 and step = 'github_answer'")" = "$G2" ] || fail "E4 the log keeps the run question's id"
 answer "$G2" 200 "{\"total_count\":2,\"workflow_runs\":[{\"id\":7,\"display_title\":\"Backup tcp-test\"},{\"id\":8,\"display_title\":\"Backup tcp-test [start tcp-test-$S2]\"}]}"
 check >/dev/null
@@ -192,7 +192,7 @@ done
 # ---------------------------------------------- N. who can use it
 for r in anon authenticated service_role; do
   for f in "tcp_private.start_backup_run(text)" "tcp_private.check_backup_starts(timestamptz)" \
-           "tcp_private.backup_dispatch_token()" "tcp_private.ask_github_for_runs(timestamptz)" \
+           "tcp_private.backup_dispatch_token()" "tcp_private.ask_github_for_runs()" \
            "tcp_private.github_answer(bigint)" "tcp_private.backup_start_problem(bigint,timestamptz)" \
            "tcp_private.github_headers(text)"; do
     [ "$(q "select has_function_privilege('$r', '$f', 'execute')")" = "f" ] || fail "N $r must not be able to run $f"
