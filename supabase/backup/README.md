@@ -14,6 +14,32 @@ ever go into a **throwaway local** Supabase.
 | `lib-local-supabase.sh` | Starts and stops a throwaway local Supabase |
 | `acceptance.sh` | The whole routine on two local Supabase projects; run by the "Backup acceptance" GitHub workflow on every pull request that touches `supabase/` |
 | `tcp-backups-workflow.example.yml` | The scheduled job, for the private `tcp-backups` repository (copied there only when Daniel approves) |
+| `recent-copy.sh` | For a run started by Supabase's scheduler: `skip` if an encrypted copy was stored since a given time, else `go` |
+
+**Two triggers.** GitHub's own timer (13:17 and 02:17) never started the job
+on 1-2 December, so Supabase's scheduler also starts it, at 13:45 and 02:45,
+through GitHub's "Run workflow" API (migration `20261202170000`, function
+`tcp_private.start_backup_run`). It needs a GitHub fine-grained token that can
+only work with Actions in `tcp-backups` (at most a year's expiry), stored by
+Daniel in tcp-test's Vault as `tcp_backup_dispatch_token`.
+
+Each start is followed in `tcp_private.backup_start_log` (append-only, kept
+apart from `backup_events`): **asked** (`sent` = queued only, `no_token`,
+`no_net`), then **github_answer** (`accepted` = HTTP 204, `rejected`,
+`no_answer`), then **run_seen** (`run_started`, `no_run`, `no_answer`). A
+checker reads GitHub's answers 5 to 35 minutes after each start. Each start
+passes its own reference (`start_ref`, "tcp-test-<log id>") to the job, which
+puts it in the run's name, so only that start's own run counts as
+`run_started`. Home warns as soon as the newest start went wrong; after
+`run_started`, the job's own "created" and "verified" records say whether the
+copy was made and checked, and if no checked copy is recorded within an hour
+(and none in the 3 hours before the start), Home warns too. So a run that
+GitHub cancelled while it waited in its queue (a newer start replaces a
+waiting one), that failed, or that never finished cannot disappear silently.
+
+A run from Supabase skips itself only if an encrypted copy was **stored** in
+the last 3 hours (`recent-copy.sh`, reading every page of the list), so a
+failed or skipped run never counts and a failed backup is always retried.
 
 ## How it is tested
 
