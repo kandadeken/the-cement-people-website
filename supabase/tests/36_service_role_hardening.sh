@@ -100,8 +100,10 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$DB" -f "$HERE/rollback/20261201120000_service
 [ -z "$(q "select proname from pg_proc where proname = 'guard_no_truncate'")" ] || fail "F2 the guard function is still there"
 [ "$(q "select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relname = 'invoices' and (t.tgtype & 32) <> 0")" = "0" ] \
   || fail "F3 invoices still has a guard against emptying"
-# Exactly the eleven guards that existed before the migration remain.
-ORIGINAL="public.audit_log public.backup_events public.catalogue_draft_edits public.catalogue_releases public.credit_note_cancellations public.credit_note_lines public.credit_notes public.price_changes public.site_notice_changes tcp_private.feature_switch_changes tcp_private.feature_switches"
+# Exactly the eleven guards that existed before the migration remain, plus
+# those later migrations add with their own guard functions
+# (tcp_private.backup_start_log, 20261202170000).
+ORIGINAL="public.audit_log public.backup_events public.catalogue_draft_edits public.catalogue_releases public.credit_note_cancellations public.credit_note_lines public.credit_notes public.price_changes public.site_notice_changes tcp_private.backup_start_log tcp_private.feature_switch_changes tcp_private.feature_switches"
 guarded=$(q "select string_agg(format('%I.%I', n.nspname, c.relname), ' ' order by n.nspname, c.relname)
                from pg_class c join pg_namespace n on n.oid = c.relnamespace
               where n.nspname in ('public', 'tcp_private') and c.relkind in ('r', 'p')

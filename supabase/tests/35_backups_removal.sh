@@ -16,10 +16,16 @@ P=(psql -X -q -v ON_ERROR_STOP=1)
 OLD="${DB}_before_backups"
 createdb "$OLD"
 "${P[@]}" -d "$OLD" -f "$HERE/tests/support/supabase_stub.sql" >/dev/null
+# Later migrations that build on backups PR 1 are removed first on a real
+# project (newest first), so they are left out of the comparison database too
+# and their own removal runs before PR 1's below.
+BUILDS_ON_IT="20261202170000_backup_second_trigger.sql"
 for m in "$HERE"/migrations/*.sql; do
-  # Every migration except the backups one (later migrations stay, so the
-  # two databases differ only by what the removal should undo).
-  [ "$(basename "$m")" != "20261130120000_backups_pr1.sql" ] && "${P[@]}" -d "$OLD" -f "$m" >/dev/null
+  # Every migration except the backups one and those that build on it (other
+  # later migrations stay, so the two databases differ only by what the
+  # removals should undo).
+  b="$(basename "$m")"
+  [ "$b" != "20261130120000_backups_pr1.sql" ] && [[ " $BUILDS_ON_IT " != *" $b "* ]] && "${P[@]}" -d "$OLD" -f "$m" >/dev/null
 done
 "${P[@]}" -d "$OLD" -f "$HERE/seed.sql" >/dev/null
 "${P[@]}" -d "$OLD" -f "$HERE/tests/support/test_helpers.sql" >/dev/null
@@ -31,6 +37,9 @@ done
 "${P[@]}" -d "$OLD" -c "insert into public.backup_events (kind, passed, happened_at, evidence, request_id, request_fingerprint)
                         values ('restore_tested', true, now(), 'Drill', gen_random_uuid(), 'y');" >/dev/null
 
+for b in $BUILDS_ON_IT; do
+  "${P[@]}" -d "$DB" -f "$HERE/rollback/${b%.sql}_remove.sql" >/dev/null
+done
 out=$("${P[@]}" -d "$DB" -f "$HERE/rollback/20261130120000_backups_pr1_remove.sql" 2>&1) && true
 [[ "$out" == *"cannot be dropped because some objects depend on it"* || -z "$out" ]] || fail "the removal stopped early: $out"
 

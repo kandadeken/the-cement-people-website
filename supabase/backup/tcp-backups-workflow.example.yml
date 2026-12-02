@@ -23,7 +23,8 @@
 # Times: GitHub's timer at 13:17 and 02:17 Accra time (Accra is on UTC all
 # year), and Supabase's scheduler at 13:45 and 02:45 (migration
 # 20261202170000), because GitHub's timer never fired on 1-2 December. A
-# scheduler run skips itself if a good copy was made in the last 3 hours.
+# scheduler run skips itself if an encrypted copy was stored in the last 3
+# hours (supabase/backup/recent-copy.sh).
 # Copies are kept for 90 days; if stored copies pass 350 MB, the 13:00 copy
 # is kept for 14 days instead (TCP Backup Routine, section 3, step 3).
 # If any step fails, GitHub emails the repository owner, and Home turns red.
@@ -74,32 +75,39 @@ jobs:
           echo "OUT_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
           echo "TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
 
-      # A run started by Supabase's scheduler does nothing if a good copy was
-      # already made in the last 3 hours (for example by GitHub's own timer,
-      # if it starts working again), so one slot never makes two copies.
-      # Runs started by hand always go ahead.
-      - name: Skip if a good copy was made in the last 3 hours (scheduler runs only)
+      # The scripts come from the public website repository's main branch:
+      # the same files that were reviewed and tested there.
+      - name: Check out the backup scripts
+        uses: actions/checkout@v4
+        with:
+          repository: kandadeken/the-cement-people-website
+          ref: main
+          path: site
+
+      # A run started by Supabase's scheduler does nothing if an encrypted
+      # copy was already stored in the last 3 hours (for example by GitHub's
+      # own timer at :17, if it works again), so one slot never makes two
+      # copies. Only a stored copy counts: a run that failed, skipped itself
+      # or belongs to another workflow stores none, so a failed backup is
+      # always retried. Runs started by hand always go ahead.
+      # A run still in progress: the concurrency group above makes this run
+      # wait until it ends, so this check sees its result (stored copy ->
+      # skip; failed -> go). Note GitHub keeps at most one run waiting in a
+      # group: a newer start replaces an older one that is still waiting.
+      - name: Skip if a copy was stored in the last 3 hours (scheduler runs only)
         id: recent
         if: github.event_name == 'workflow_dispatch' && inputs.slot != 'manual' && inputs.slot != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          n=$(gh api "repos/${{ github.repository }}/actions/workflows/backup.yml/runs?status=success&created=%3E%3D$since" --jq '.total_count')
-          if [ "$n" -gt 0 ]; then
+          decision=$(gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+                       | bash site/supabase/backup/recent-copy.sh "$since")
+          echo "Copies stored since $since: $decision"
+          if [ "$decision" = skip ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "A good copy was made in the last 3 hours ($n run). Nothing to do."
+            echo "An encrypted copy was stored in the last 3 hours. Nothing to do."
           fi
-
-      # The scripts come from the public website repository's main branch:
-      # the same files that were reviewed and tested there.
-      - name: Check out the backup scripts
-        if: steps.recent.outputs.skip != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: kandadeken/the-cement-people-website
-          ref: main
-          path: site
 
       - name: Install pg_dump 17 and age
         if: steps.recent.outputs.skip != 'true'

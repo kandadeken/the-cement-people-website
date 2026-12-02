@@ -1,5 +1,6 @@
 -- =============================================================================
--- Backups: a second trigger that does not depend on GitHub's timer.
+-- Backups: a second trigger that does not depend on GitHub's timer, and a
+-- start log that says straight away when a start goes wrong.
 --
 -- Why
 --   The backup job in the private tcp-backups repository works when started
@@ -9,31 +10,38 @@
 --   no warning shown.
 --
 -- What this adds
---   Supabase's own scheduler (pg_cron) presses GitHub's "Run workflow" button
---   for the backup job twice a day, at 02:45 and 13:45 Accra time (UTC), by
---   calling GitHub's API through pg_net. 45 minutes after GitHub's own 02:17
---   and 13:17 slots, so if GitHub's timer ever works again its run has
---   finished first, and the backup job skips a second copy made within 3
---   hours of a good one (that check is in the backup job itself).
+--   1. Supabase's own scheduler (pg_cron) presses GitHub's "Run workflow"
+--      button for the backup job at 02:45 and 13:45 Accra time (UTC), through
+--      pg_net. That is 28 minutes after GitHub's own 02:17 and 13:17 slots. The backup
+--      job skips a scheduler run if an encrypted copy was already stored in
+--      the last 3 hours (that check is in the job itself).
+--   2. tcp_private.backup_start_log: an append-only log of each start, kept
+--      apart from backup_events (which stays the record of copies made and
+--      checked). One start can have up to three entries:
+--        asked          sent | no_token | no_net
+--        github_answer  accepted (HTTP 204) | rejected (any other answer) |
+--                       no_answer (nothing within 15 minutes)
+--        run_seen       run_started | no_run | no_answer
+--      "sent" only means pg_net queued the request. Whether GitHub accepted
+--      it, and whether a run then appeared, are the next two entries.
+--      After run_started, the job's own "created" and "verified" records in
+--      backup_events say whether the copy was made and passed its checks.
+--   3. A checker, 5 to 35 minutes after each start, that reads GitHub's
+--      answers (net._http_response) and asks GitHub whether a run appeared.
+--   4. Home (website_status) warns as soon as the newest start went wrong:
+--      no key, GitHub refused, no answer, or no run.
 --
 -- The key
---   A GitHub fine-grained token that can do ONE thing: start workflows in
+--   A GitHub fine-grained token that can only work with Actions in
 --   kandadeken/tcp-backups ("Actions: read and write" on that repository
---   only). Daniel creates it and stores it in Supabase's Vault under the name
---   tcp_backup_dispatch_token. It is never in this repository, never in a
---   backup (make-copy.sh leaves the vault and cron schemas out), and never
---   seen by Claude. Until it is stored, the scheduled call does nothing and
---   says "no_token" in cron.job_run_details.
+--   only), at most one year's expiry. Daniel creates it and stores it in
+--   Supabase's Vault (tcp-test only) as tcp_backup_dispatch_token. It is
+--   never in this repository, never in a backup (make-copy.sh leaves the
+--   vault and cron schemas out), never in the log, and never seen by Claude.
+--   Until it is stored, every start is logged "no_token" and Home says so.
 --
--- Where the results show
---   cron.job_run_details: each scheduled call and what it returned
---     ("sent", "no_token" or "no_net").
---   net._http_response: GitHub's answer (204 = run started; kept 6 hours).
---   The backup job itself records "created" and "verified" in the Back
---   Office as before, and Home warns if no copy is less than a day old.
---
--- Databases without pg_cron or pg_net (the plain Postgres used by the
--- database tests) get the function but no schedule.
+-- Databases without pg_cron or pg_net (the plain Postgres of the database
+-- tests) get the functions and the log but no schedule.
 --
 -- Removal: supabase/rollback/20261202170000_backup_second_trigger_remove.sql
 -- =============================================================================
@@ -49,7 +57,75 @@ begin
 end;
 $$;
 
--- Ask GitHub to start the backup job for one slot. Returns what it did.
+-- -----------------------------------------------------------------------------
+-- 1. The start log
+-- -----------------------------------------------------------------------------
+create table tcp_private.backup_start_log (
+  id          bigint generated always as identity primary key,
+  start_id    bigint references tcp_private.backup_start_log (id),  -- the "asked" entry this follows
+  at          timestamptz not null default now(),
+  slot        text not null check (slot in ('0200', '1300')),
+  step        text not null check (step in ('asked', 'github_answer', 'run_seen')),
+  outcome     text not null,
+  http_status integer,
+  request_id  bigint,          -- pg_net's id for the request this entry sent
+  detail      text check (char_length(detail) <= 300),
+  constraint backup_start_log_outcome check (
+       (step = 'asked'         and outcome in ('sent', 'no_token', 'no_net'))
+    or (step = 'github_answer' and outcome in ('accepted', 'rejected', 'no_answer'))
+    or (step = 'run_seen'      and outcome in ('run_started', 'no_run', 'no_answer'))),
+  constraint backup_start_log_chain check ((step = 'asked') = (start_id is null))
+);
+create unique index backup_start_log_one_per_step
+  on tcp_private.backup_start_log (start_id, step) where start_id is not null;
+comment on table tcp_private.backup_start_log is
+  'Each time Supabase''s scheduler asks GitHub to start the backup job, and what happened next. Append-only. Never holds the key.';
+
+create trigger backup_start_log_append_only before update or delete on tcp_private.backup_start_log
+  for each row execute function tcp_private.guard_append_only();
+create trigger backup_start_log_no_truncate before truncate on tcp_private.backup_start_log
+  for each statement execute function tcp_private.guard_append_only();
+revoke all on table tcp_private.backup_start_log from public, anon, authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
+-- 2. Talking to GitHub
+-- -----------------------------------------------------------------------------
+-- The key from Supabase's Vault, or null. Read by name only; never logged.
+create function tcp_private.backup_dispatch_token()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    execute 'select decrypted_secret from vault.decrypted_secrets
+              where name = ''tcp_backup_dispatch_token'' limit 1' into token;
+  exception when undefined_table or invalid_schema_name then
+    return null;
+  end;
+  return nullif(btrim(token), '');
+end;
+$$;
+
+create function tcp_private.github_headers(p_token text)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_build_object('Authorization', 'Bearer ' || p_token,
+                            'Accept', 'application/vnd.github+json',
+                            'X-GitHub-Api-Version', '2022-11-28',
+                            'User-Agent', 'tcp-backup-start',
+                            'Content-Type', 'application/json');
+$$;
+
+-- Ask GitHub to start the backup job for one slot. Logs and returns what it
+-- did: "sent" means only that pg_net queued the request.
 create function tcp_private.start_backup_run(p_slot text)
 returns text
 language plpgsql
@@ -58,51 +134,329 @@ set search_path = ''
 as $$
 declare
   token text;
+  req   bigint;
 begin
   if p_slot is null or p_slot not in ('0200', '1300') then
     raise exception 'Unknown backup slot: %', coalesce(p_slot, 'none');
   end if;
-
-  -- The key, from Supabase's Vault. Read by name only; never logged.
-  begin
-    execute 'select decrypted_secret from vault.decrypted_secrets
-              where name = ''tcp_backup_dispatch_token'' limit 1' into token;
-  exception when undefined_table or invalid_schema_name then
-    token := null;
-  end;
-  if token is null or btrim(token) = '' then
+  token := tcp_private.backup_dispatch_token();
+  if token is null then
+    insert into tcp_private.backup_start_log (slot, step, outcome) values (p_slot, 'asked', 'no_token');
     return 'no_token';
   end if;
-
-  -- GitHub's "Run workflow" button for backup.yml on main, with the slot so
-  -- the run is labelled 0200 or 1300 in the Back Office.
   begin
     execute 'select net.http_post(url := $1, body := $2, headers := $3, timeout_milliseconds := 10000)'
+      into req
       using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/dispatches',
             jsonb_build_object('ref', 'main', 'inputs', jsonb_build_object('slot', p_slot)),
-            jsonb_build_object('Authorization', 'Bearer ' || btrim(token),
-                               'Accept', 'application/vnd.github+json',
-                               'X-GitHub-Api-Version', '2022-11-28',
-                               'User-Agent', 'tcp-backup-start',
-                               'Content-Type', 'application/json');
+            tcp_private.github_headers(token);
   exception when undefined_function or invalid_schema_name then
+    insert into tcp_private.backup_start_log (slot, step, outcome) values (p_slot, 'asked', 'no_net');
     return 'no_net';
   end;
+  insert into tcp_private.backup_start_log (slot, step, outcome, request_id) values (p_slot, 'asked', 'sent', req);
   return 'sent';
 end;
 $$;
 comment on function tcp_private.start_backup_run(text) is
-  'Asks GitHub to start the tcp-backups backup job for slot 0200 or 1300, using the Vault key tcp_backup_dispatch_token. Called by pg_cron.';
+  'Asks GitHub to start the tcp-backups backup job for slot 0200 or 1300 (key: Vault tcp_backup_dispatch_token). Called by pg_cron. "sent" = queued only.';
 
--- Only the scheduler (running as postgres) calls it.
+-- Ask GitHub which backup runs started by "Run workflow" since a moment.
+-- Returns pg_net's request id, or null if it cannot ask (no key, no pg_net).
+create function tcp_private.ask_github_for_runs(p_since timestamptz)
+returns bigint
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  token text := tcp_private.backup_dispatch_token();
+  req   bigint;
+begin
+  if token is null then
+    return null;
+  end if;
+  execute 'select net.http_get(url := $1, headers := $2, timeout_milliseconds := 10000)'
+    into req
+    using 'https://api.github.com/repos/kandadeken/tcp-backups/actions/workflows/backup.yml/runs'
+          || '?event=workflow_dispatch&per_page=5&created=%3E%3D'
+          || to_char(p_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+          tcp_private.github_headers(token);
+  return req;
+exception when undefined_function or invalid_schema_name then
+  return null;
+end;
+$$;
+
+-- GitHub's answer to one pg_net request, or no row yet.
+create function tcp_private.github_answer(p_request_id bigint, out status_code integer, out content text, out has_answer boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  has_answer := false;
+  if p_request_id is null then
+    return;
+  end if;
+  begin
+    execute 'select status_code, coalesce(content, error_msg) from net._http_response where id = $1'
+      into status_code, content using p_request_id;
+    has_answer := status_code is not null or content is not null;
+  exception when undefined_table or invalid_schema_name then
+    has_answer := false;
+  end;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 3. The checker: follows each start in the last 6 hours (pg_net keeps
+--    answers for 6 hours). p_now exists so the tests can move the clock.
+-- -----------------------------------------------------------------------------
+create function tcp_private.check_backup_starts(p_now timestamptz default now())
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  a     tcp_private.backup_start_log;
+  ans   record;
+  total integer;
+  n     integer := 0;
+begin
+  -- GitHub's answer to each start that was sent.
+  for a in select l.* from tcp_private.backup_start_log l
+            where l.step = 'asked' and l.outcome = 'sent' and l.at > p_now - interval '6 hours'
+              and not exists (select 1 from tcp_private.backup_start_log x
+                               where x.start_id = l.id and x.step = 'github_answer')
+            order by l.id loop
+    select * into ans from tcp_private.github_answer(a.request_id);
+    if ans.has_answer and ans.status_code = 204 then
+      -- Accepted. Now ask whether a run appeared (read on the next check).
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, request_id)
+      values (a.id, p_now, a.slot, 'github_answer', 'accepted', 204,
+              tcp_private.ask_github_for_runs(a.at - interval '2 minutes'));
+      n := n + 1;
+    elsif ans.has_answer then
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
+      values (a.id, p_now, a.slot, 'github_answer', 'rejected', ans.status_code, left(ans.content, 300));
+      n := n + 1;
+    elsif a.at < p_now - interval '15 minutes' then
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, detail)
+      values (a.id, p_now, a.slot, 'github_answer', 'no_answer', 'No answer from GitHub within 15 minutes');
+      n := n + 1;
+    end if;
+  end loop;
+
+  -- For each accepted start: did a run appear?
+  for a in select l.* from tcp_private.backup_start_log l
+            where l.step = 'github_answer' and l.outcome = 'accepted' and l.at > p_now - interval '6 hours'
+              and not exists (select 1 from tcp_private.backup_start_log x
+                               where x.start_id = l.start_id and x.step = 'run_seen')
+            order by l.id loop
+    select * into ans from tcp_private.github_answer(a.request_id);
+    if ans.has_answer and ans.status_code = 200 then
+      begin
+        total := (ans.content::jsonb ->> 'total_count')::integer;
+      exception when others then
+        total := null;
+      end;
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
+      values (a.start_id, p_now, a.slot, 'run_seen',
+              case when total > 0 then 'run_started' when total = 0 then 'no_run' else 'no_answer' end,
+              200, case when total is null then 'GitHub''s list of runs could not be read' end);
+      n := n + 1;
+    elsif ans.has_answer then
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, http_status, detail)
+      values (a.start_id, p_now, a.slot, 'run_seen', 'no_answer', ans.status_code, left(ans.content, 300));
+      n := n + 1;
+    elsif a.request_id is null or a.at < p_now - interval '15 minutes' then
+      insert into tcp_private.backup_start_log (start_id, at, slot, step, outcome, detail)
+      values (a.start_id, p_now, a.slot, 'run_seen', 'no_answer',
+              case when a.request_id is null then 'Could not ask GitHub for its runs'
+                   else 'No answer from GitHub within 15 minutes' end);
+      n := n + 1;
+    end if;
+  end loop;
+  return n;
+end;
+$$;
+
+-- What went wrong with one start, in plain words, or null (fine, or too
+-- early to say). Used by Home.
+create function tcp_private.backup_start_problem(p_start_id bigint, p_now timestamptz default now())
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  a    tcp_private.backup_start_log;
+  ans  tcp_private.backup_start_log;
+  run  tcp_private.backup_start_log;
+  hhmm text;
+begin
+  select * into a from tcp_private.backup_start_log where id = p_start_id and step = 'asked';
+  if a.id is null then
+    return null;
+  end if;
+  hhmm := to_char(a.at at time zone 'UTC', 'HH24:MI');
+  if a.outcome = 'no_token' then
+    return format('The backup scheduler could not start the %s backup: no GitHub key is stored (Supabase Vault: tcp_backup_dispatch_token)', hhmm);
+  elsif a.outcome = 'no_net' then
+    return format('The backup scheduler could not reach GitHub at %s (pg_net is missing)', hhmm);
+  end if;
+  select * into ans from tcp_private.backup_start_log where start_id = a.id and step = 'github_answer';
+  if ans.id is null then
+    return case when a.at < p_now - interval '30 minutes'
+                then format('GitHub has not answered the %s backup start', hhmm) end;
+  elsif ans.outcome = 'rejected' then
+    return format('GitHub refused the %s backup start (HTTP %s)', hhmm, ans.http_status);
+  elsif ans.outcome = 'no_answer' then
+    return format('GitHub did not answer the %s backup start', hhmm);
+  end if;
+  select * into run from tcp_private.backup_start_log where start_id = a.id and step = 'run_seen';
+  if run.id is null then
+    return case when ans.at < p_now - interval '30 minutes'
+                then format('GitHub accepted the %s backup start, but no run has been seen yet', hhmm) end;
+  elsif run.outcome = 'no_run' then
+    return format('GitHub accepted the %s backup start, but no backup run appeared', hhmm);
+  elsif run.outcome = 'no_answer' then
+    return format('Could not check whether the %s backup run started', hhmm);
+  end if;
+  return null;  -- run_started: the job's own created/verified records take over
+end;
+$$;
+
+-- Only the scheduler and the database owner use these.
+revoke all on function tcp_private.backup_dispatch_token() from public, anon, authenticated, service_role;
+revoke all on function tcp_private.github_headers(text) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.start_backup_run(text) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.ask_github_for_runs(timestamptz) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.github_answer(bigint) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.check_backup_starts(timestamptz) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.backup_start_problem(bigint, timestamptz) from public, anon, authenticated, service_role;
 
--- The schedule: 02:45 and 13:45 UTC (= Accra) every day.
+-- -----------------------------------------------------------------------------
+-- 4. Home: website_status, as in 20261130120000, plus the start warning
+-- -----------------------------------------------------------------------------
+create or replace function public.website_status()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  live    record;
+  q       record;
+  backup  jsonb;
+  warns   jsonb := '[]';
+  k       text;
+  last    public.backup_events;
+  mb      constant numeric := 1024 * 1024;
+  dl      numeric;
+  st      tcp_private.backup_start_log;
+  problem text;
+begin
+  perform tcp_private.require_role('owner', 'sales', 'finance');
+  select r.release_no, r.note, r.fingerprint, l.since, l.how into live
+    from public.site_live l join public.catalogue_releases r on r.id = l.release_id;
+  select r.release_no, r.note, q2.requested_at, q2.status into q
+    from public.site_publish_requests q2 join public.catalogue_releases r on r.id = q2.release_id
+   where q2.status in ('queued', 'building', 'unresolved')
+   order by case q2.status when 'queued' then 1 else 0 end, r.release_no limit 1;
+  backup := '{}';
+  foreach k in array array['created', 'verified', 'off_site', 'restore_tested'] loop
+    select * into last from public.backup_events where kind = k order by happened_at desc, id desc limit 1;
+    backup := backup || jsonb_build_object(k, case when last.id is null then null else jsonb_build_object(
+      'passed', last.passed, 'happened_at', last.happened_at, 'evidence', last.evidence) end);
+    if last.id is null then
+      warns := warns || to_jsonb(case k when 'created'  then 'No backup copy has been made yet'
+                                        when 'verified' then 'No backup has been verified yet'
+                                        when 'off_site' then 'No off-site copy has been recorded yet'
+                                        else 'No restore test has been recorded yet' end);
+    elsif not last.passed then
+      warns := warns || to_jsonb(case k when 'created'  then 'The last backup copy failed'
+                                        when 'verified' then 'The last backup check failed'
+                                        when 'off_site' then 'The last off-site copy failed'
+                                        else 'The last restore test failed' end);
+    elsif k in ('created', 'verified') and last.happened_at < now() - interval '1 day' then
+      warns := warns || to_jsonb(case k when 'created' then 'No backup copy in the last day'
+                                        else 'No verified backup in the last day' end);
+    elsif k = 'off_site' and last.happened_at < now() - interval '8 days' then
+      warns := warns || to_jsonb('No off-site copy in the last 8 days'::text);
+    elsif k = 'restore_tested' and last.happened_at < now() - interval '95 days' then
+      warns := warns || to_jsonb('No restore test in the last 95 days'::text);
+    end if;
+    last := null;
+  end loop;
+
+  -- The Free plan's limits, from what the job measured.
+  select * into last from public.backup_events
+   where kind = 'verified' and passed and details is not null
+   order by happened_at desc, id desc limit 1;
+  if last.id is not null then
+    if coalesce((last.details ->> 'database_bytes')::numeric, 0) > 350 * mb then
+      warns := warns || to_jsonb('The database is over 350 MB (the Free plan allows 500 MB)'::text);
+    end if;
+    if coalesce((last.details ->> 'stored_copies_bytes')::numeric, 0) > 350 * mb then
+      warns := warns || to_jsonb('Stored backup copies are over 350 MB (GitHub Free allows 500 MB)'::text);
+    end if;
+  end if;
+  select coalesce(sum((e.details ->> 'downloaded_bytes')::numeric), 0) into dl
+    from public.backup_events e
+   where e.kind = 'created' and e.passed and e.details ? 'downloaded_bytes'
+     and e.happened_at > now() - interval '30 days';
+  if dl > 2048 * mb then
+    warns := warns || to_jsonb('Backup copies used over 2 GB of bandwidth in the last 30 days (the Free plan allows 5 GB a month)'::text);
+  end if;
+
+  -- The second trigger (Supabase's scheduler, 20261202170000): if its newest
+  -- start in the last 26 hours went wrong, say how, straight away (the
+  -- "No backup copy in the last day" warning above only comes a day later).
+  select * into st from tcp_private.backup_start_log
+   where step = 'asked' and at > now() - interval '26 hours'
+   order by at desc, id desc limit 1;
+  if st.id is not null then
+    problem := tcp_private.backup_start_problem(st.id, now());
+    if problem is not null then
+      warns := warns || to_jsonb(problem);
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'live', case when live.release_no is null then null else jsonb_build_object(
+      'release_no', live.release_no, 'note', live.note, 'fingerprint', live.fingerprint,
+      'since', live.since, 'how', live.how) end,
+    'waiting', case when q.release_no is null then null else jsonb_build_object(
+      'release_no', q.release_no, 'note', q.note, 'requested_at', q.requested_at, 'status', q.status) end,
+    'publishing_connected', false,
+    'draft_count', (select count(*) from public.product_drafts) + (select count(*) from public.category_drafts),
+    'notice', (select jsonb_build_object('message', n.message, 'is_on', n.is_on, 'ends_at', n.ends_at,
+                       'showing', n.is_on and (n.ends_at is null or n.ends_at > now()), 'set_at', n.set_at)
+                 from public.site_notice n where n.id = 1),
+    'backups', backup,
+    'backup_warnings', warns);
+end;
+$$;
+
+-- website_status keeps its grants (replaced in place).
+
+-- -----------------------------------------------------------------------------
+-- 5. The schedule (UTC = Accra): start at 02:45 and 13:45; check at 02:50,
+--    02:55, 03:00, 03:10, 03:20 (and the same after 13:45).
+-- -----------------------------------------------------------------------------
 do $$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
     perform cron.schedule('tcp-backup-start-0200', '45 2 * * *', $c$select tcp_private.start_backup_run('0200')$c$);
     perform cron.schedule('tcp-backup-start-1300', '45 13 * * *', $c$select tcp_private.start_backup_run('1300')$c$);
+    perform cron.schedule('tcp-backup-check-a', '50,55 2,13 * * *', $c$select tcp_private.check_backup_starts()$c$);
+    perform cron.schedule('tcp-backup-check-b', '0,10,20 3,14 * * *', $c$select tcp_private.check_backup_starts()$c$);
   end if;
 end;
 $$;
