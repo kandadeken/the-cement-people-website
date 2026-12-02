@@ -81,7 +81,10 @@ import json, sys
 for e in json.load(open(sys.argv[1]))["extensions"]:
     if e["name"] == "plpgsql":
         continue
-    print(f'create schema if not exists "{e["schema"]}";')
+    # A system schema (pg_catalog: where Supabase puts pg_cron) always exists
+    # and may not be created; naming it in "create schema" is an error.
+    if not e["schema"].startswith("pg_"):
+        print(f'create schema if not exists "{e["schema"]}";')
     print(f'create extension if not exists "{e["name"]}" with schema "{e["schema"]}";')
 PY
 )
