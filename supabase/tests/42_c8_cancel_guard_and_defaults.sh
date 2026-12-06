@@ -13,8 +13,8 @@
 #   C. Every TCP table today: row security on; the public and signed-in users
 #      can't write to any table or view; every view runs as the person asking
 #      except the public price list; the public can only run the site notice.
-#   D. The prepared removal puts the old guard back, and the migration can be
-#      applied again.
+#   D. The prepared removal puts the old guard back but keeps the closed
+#      defaults, and the migration can be applied again.
 # =============================================================================
 set -euo pipefail
 DB="${TCP_TEST_DB:?run this through run-tests.sh}"
@@ -139,6 +139,13 @@ run "select public.record_payment($I3, 50, 'cash');" >/dev/null
   || fail "D1 after the removal only cancel_invoice checks for money held (old behaviour)"
 out=$(try_owner "public.cancel_invoice($I3, 'test')")
 [[ "$out" == *"still holds GH₵ 50.00"* ]] || fail "D2 cancel_invoice still refuses after the removal, got: $out"
+# Undoing the invoice fix keeps the closed defaults (the separate M1 fix).
+r=$(q "begin; create function public.c8_probe_fn() returns int language sql as 'select 1';
+       select count(*) from information_schema.routine_privileges
+        where routine_schema = 'public' and routine_name = 'c8_probe_fn' and grantee in ('PUBLIC','anon','authenticated');
+       create table public.c8_probe (id int);
+       select has_table_privilege('authenticated', 'public.c8_probe', 'select,delete,truncate'); rollback;" | tr '\n' '|')
+[ "$r" = "0|f|" ] || fail "D2b after the removal new functions and tables must still be closed (got: $r)"
 "${PSQL[@]}" -f "$MIGRATION" >/dev/null
 out=$(try_admin "update public.invoices set state = 'cancelled', cancelled_at = now(), cancel_reason = 'x' where id = $I3")
 [[ "$out" == *"still holds GH₵ 50.00"* ]] || fail "D3 applied again, the guard is back, got: $out"

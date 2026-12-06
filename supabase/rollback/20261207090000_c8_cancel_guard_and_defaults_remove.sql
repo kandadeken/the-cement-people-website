@@ -1,24 +1,23 @@
 -- =============================================================================
 -- Checkpoint 8 first fixes: removal, prepared in advance.
 --
--- NOT a migration. Undoes 20261207090000_c8_cancel_guard_and_defaults.sql:
---   1. guard_invoices goes back to its 20261121180000_desk_phase1.sql version,
---      so only cancel_invoice() again refuses cancelling an invoice that holds
---      money or has an active credit note.
---   2. New functions are again runnable by everyone (PostgreSQL's own rule).
---      On purpose this does NOT give new tables, sequences or functions back
---      to anon and signed-in users: that was the gap the audit found, and
---      every TCP migration grants what it needs anyway. (What those old
---      defaults were also differed between databases, so there is no one
---      "before" to restore.)
+-- NOT a migration. Undoes the invoice part of
+-- 20261207090000_c8_cancel_guard_and_defaults.sql: guard_invoices goes back
+-- to its 20261121180000_desk_phase1.sql version, so only cancel_invoice()
+-- again refuses cancelling an invoice that holds money or has an active
+-- credit note.
+--
+-- On purpose it leaves the closed defaults in place: new tables, sequences
+-- and functions still give nothing to the public or signed-in users. Those
+-- were a separate gap the audit found, so undoing the invoice fix should not
+-- reopen them. (What the old defaults were also differed between databases,
+-- so there is no one "before" to restore.)
+--
 -- No stored record changes either way.
 --
 -- Run in the SQL editor as postgres. Database test 42 runs it.
 -- =============================================================================
 begin;
-
-alter default privileges for role postgres
-  grant execute on functions to public;
 
 create or replace function tcp_private.guard_invoices()
 returns trigger
