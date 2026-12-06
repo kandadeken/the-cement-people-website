@@ -49,15 +49,16 @@ q "create table public.tcp_future_table (id int); create sequence public.tcp_fut
            or has_table_privilege('service_role', 'public.tcp_future_table', 'SELECT')
            or has_sequence_privilege('service_role', 'public.tcp_future_seq', 'USAGE')")" = "f" ] \
   || fail "C1 a new table or sequence gave service_role rights"
-# Functions: every function is open to the public until its migration
-# revokes that (Postgres's own rule, which each TCP migration follows); the
-# default no longer adds service_role on top.
+# Functions: the default no longer adds service_role. (Since Checkpoint 8 a
+# new function is not open to the public either; test 42 checks that.)
 [ "$(q "select count(*) from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace,
            aclexplode(d.defaclacl) a
           where n.nspname = 'public' and d.defaclrole = 'postgres'::regrole and a.grantee = 'service_role'::regrole")" = "0" ] \
   || fail "C1b service_role is still in postgres's default grants for public"
-[ "$(q "select has_table_privilege('authenticated', 'public.tcp_future_table', 'SELECT')")" = "t" ] \
-  || fail "C2 only service_role should leave the defaults (the others are unchanged and revoked by each migration)"
+# Since Checkpoint 8 (20261207090000) signed-in users get nothing by default
+# either; test 42 checks that in full.
+[ "$(q "select has_table_privilege('authenticated', 'public.tcp_future_table', 'SELECT')")" = "f" ] \
+  || fail "C2 since Checkpoint 8 a new table gives signed-in users nothing by default"
 q "drop function public.tcp_future_fn(); drop sequence public.tcp_future_seq; drop table public.tcp_future_table;" >/dev/null
 
 # ------------------------------------------------------------------ D
