@@ -29,6 +29,9 @@ has_check() { q "select count(*) from pg_trigger where tgname = 'payments_check_
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 # ---------------------------------------------- 1. existing records unchanged
+# R1 (money accounts) builds on R0, so it is removed first, with its own
+# prepared removal; this test is about R0 on its own.
+"${PSQL[@]}" -f "$HERE/rollback/20261207140000_r1_money_accounts_remove.sql" >/dev/null
 "${PSQL[@]}" -f "$REMOVE" >/dev/null
 [ "$(has_check)" = "0" ] || fail "the removal should leave no check"
 run "select public.create_customer('0241234567', 'Ama Mensah');" >/dev/null

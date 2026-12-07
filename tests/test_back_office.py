@@ -260,7 +260,7 @@ STANDIN = r"""
   try { const d = sessionStorage.getItem("standin-db"); if (d) Object.assign(db, JSON.parse(d), {calls: []}); } catch (e) {}
   const persist = () => { try { sessionStorage.setItem("standin-db", JSON.stringify(
       {customers: db.customers, invoices: db.invoices, lines: db.lines, payments: db.payments, notes: db.notes, counters: db.counters, staff: db.staff, clock: db.clock,
-       credits: db.credits, creditLines: db.creditLines, creditCancels: db.creditCancels, creditSwitch: db.creditSwitch, cat: db.cat})); } catch (e) {} };
+       credits: db.credits, creditLines: db.creditLines, creditCancels: db.creditCancels, creditSwitch: db.creditSwitch, cat: db.cat, money: db.money})); } catch (e) {} };
   const pad = n => String(n).padStart(4, "0");
   const lineId = () => db.lines.reduce((m, l) => Math.max(m, l.id || 0), 0) + 1;
   const net = async (name, fn) => {
@@ -438,6 +438,46 @@ STANDIN = r"""
     C().releases.push({release_no: no, catalogue: cat, included, note, published_at: stamp(), published_by: me().full_name, brought_back_from: from, request_id: req, fp});
     C().requests.filter(r => r.status === "queued").forEach(r => { r.status = "superseded"; r.superseded_by = no; });
     C().requests.push({release_no: no, status: "queued", requested_at: stamp()}); return no; };
+  // R1 (20261207140000): money accounts, as money_overview and the money
+  // functions work them out. Accounts open long ago with GH₵0, so every test
+  // receipt counts (tcp-test: opened on the earliest receipt with GH₵0).
+  if (!db.money) db.money = {
+    accounts: [
+      {id: 1, name: "Depot cash box", kind: "cash", provider: null, last_digits: null, status: "active", opened_on: "2020-01-01", opening_balance: 0, closed_on: null},
+      {id: 2, name: "MTN MoMo wallet", kind: "mobile_money", provider: "MTN", last_digits: null, status: "active", opened_on: "2020-01-01", opening_balance: 0, closed_on: null},
+      {id: 3, name: "Old bank account", kind: "bank", provider: null, last_digits: null, status: "closed", opened_on: null, opening_balance: null, closed_on: "2026-12-07"}],
+    categories: ["Transport", "Loading and offloading", "Fuel", "Utilities", "Mobile Money fees and levies", "Bank charges", "Repairs and maintenance", "Other"]
+      .map((n, i) => ({id: i + 1, name: n, needs_note: n === "Other"})),
+    movements: [], seq: 0, tseq: 0};
+  const M = () => db.money;
+  const mKind = m => m === "bank_transfer" ? "bank" : m;
+  const payAcct = p => { const o = p.kind === "correction" && db.payments.find(x => x.id === p.reverses_payment_id);
+    if (o) return payAcct(o);
+    return (M().accounts.find(a => a.kind === mKind(p.method) && a.status === "active") || M().accounts.find(a => a.kind === mKind(p.method))).id; };
+  const entries = () => [
+    ...db.payments.map(p => { const a = M().accounts.find(x => x.id === payAcct(p)), o = db.payments.find(x => x.id === p.reverses_payment_id);
+      return {account_id: a.id, day: p.paid_on, amount: p.amount, counted: !!a.opened_on && (p.kind === "correction" ? o.paid_on >= a.opened_on : p.paid_on >= a.opened_on), p}; }),
+    ...M().movements.map(m => ({account_id: m.account_id, day: m.moved_on, amount: m.amount, counted: true, m}))];
+  const c2 = v => Math.round(v * 100) / 100;
+  const positions = d => M().accounts.filter(a => a.status !== "not_yet_active" || a.opened_on).map(a => {
+    const e = entries().filter(x => x.account_id === a.id && x.counted), on = a.opened_on && a.opened_on <= d, sum = f => c2(e.filter(f).reduce((t, x) => t + x.amount, 0));
+    return {account_id: a.id, name: a.name, kind: a.kind, provider: a.provider, last_digits: a.last_digits, status: a.status, opened_on: a.opened_on,
+      opening_balance: a.opening_balance, start_balance: on ? c2(a.opening_balance + sum(x => x.day < d)) : null,
+      money_in: on ? sum(x => x.day === d && x.amount > 0) : null, money_out: on ? -sum(x => x.day === d && x.amount < 0) : null,
+      book_balance: on ? c2(a.opening_balance + sum(x => x.day <= d)) : null}; })
+    .map(p => ({...p, below_zero: p.book_balance !== null && p.book_balance < 0}));
+  const moveAcct = (id, on) => { const a = M().accounts.find(x => x.id === id);
+    if (!a) throw dbErr("That account does not exist");
+    if (a.status !== "active") throw dbErr(`${a.name} is not active, so nothing can be recorded in it`);
+    if (!on || on > today) throw dbErr("The date cannot be in the future");
+    if (on < a.opened_on) throw dbErr(`${a.name} opened on ${a.opened_on}: nothing can be dated before its opening balance`);
+    return a; };
+  const moveAmt = v => { if (!(v > 0)) throw dbErr("The amount must be more than zero"); return c2(v); };
+  const repeatMove = (req, fp) => { if (!req) return null; const m = M().movements.find(x => x.request_id === req);
+    if (!m) return null; if (m.fp !== fp) throw dbErr("This request was already used for a different entry. Start again from the form."); return m; };
+  const addMove = r => { const m = {id: ++M().seq, recorded_at: new Date(Date.now() + M().seq).toISOString(), category_id: null, reference: null, note: null,
+      transfer_id: null, reverses_movement_id: null, reason: null, ...r}; M().movements.push(m); return m; };
+  const txt = v => (v || "").trim() || null;
   window.TCPDeskApi = {
     emailCode: cfg.emailCode,
     // Catalogue pull request 1 (the same rules as the database functions).
@@ -519,6 +559,79 @@ STANDIN = r"""
         C().backups.push({kind: a.p_kind, passed: a.p_passed, happened_at: a.p_happened_at, evidence: a.p_evidence.trim(), request_id: a.p_request_id});
       return webStatus(); }),
     webStatus: () => net("webStatus", () => { staffOnly("owner", "sales", "finance"); return webStatus(); }),
+    // R1: money (as money_overview, record_expense, record_transfer,
+    // record_owner_money, reverse_movement and the owner's account actions).
+    moneyOverview: d => net("moneyOverview", () => { staffOnly("owner", "finance"); const day = d || today;
+      if (day > today) throw dbErr("That day has not happened yet");
+      const rows = [
+        ...db.payments.filter(p => p.paid_on === day).map(p => ({type: "receipt", id: p.id, kind: p.kind, account_id: payAcct(p), amount: p.amount, day,
+          recorded_at: p.recorded_at || "", receipt_no: p.receipt_no, invoice_id: p.invoice_id,
+          invoice_no: (db.invoices.find(i => i.id === p.invoice_id) || {}).invoice_no, reference: p.reference,
+          counted: entries().find(e => e.p && e.p.id === p.id).counted})),
+        ...M().movements.filter(m => m.moved_on === day).map(m => ({type: "movement", id: m.id, kind: m.kind, account_id: m.account_id, amount: m.amount, day,
+          recorded_at: m.recorded_at, category: (M().categories.find(c => c.id === m.category_id) || {}).name || null, note: m.note, reference: m.reference,
+          reason: m.reason, transfer_id: m.transfer_id, reverses_movement_id: m.reverses_movement_id,
+          other_account_id: m.kind.startsWith("transfer") ? (M().movements.find(o => o.transfer_id === m.transfer_id && o.id !== m.id) || {}).account_id : null,
+          reversed: M().movements.some(r => r.reverses_movement_id === m.id), counted: true}))]
+        .sort((x, y) => x.recorded_at < y.recorded_at ? -1 : x.recorded_at > y.recorded_at ? 1 : x.id - y.id);
+      return {day, today, positions: positions(day), accounts: M().accounts, categories: M().categories, rows}; }),
+    recordExpense: a => net("recordExpense", () => { staffOnly("owner", "finance"); const on = a.p_moved_on || today;
+      const fp = JSON.stringify(["expense", a.p_account_id, a.p_category_id, c2(a.p_amount), on, txt(a.p_note), txt(a.p_reference)]);
+      const again = repeatMove(a.p_request_id, fp); if (again) return again;
+      const amt = moveAmt(a.p_amount); moveAcct(a.p_account_id, on);
+      const cat = M().categories.find(c => c.id === a.p_category_id); if (!cat) throw dbErr("Choose one of the expense categories");
+      if (cat.needs_note && !txt(a.p_note)) throw dbErr(`Add a note saying what the "${cat.name}" expense was for`);
+      return addMove({account_id: a.p_account_id, kind: "expense", amount: -amt, moved_on: on, category_id: cat.id, reference: txt(a.p_reference),
+        note: txt(a.p_note), request_id: a.p_request_id, fp}); }),
+    recordTransfer: a => net("recordTransfer", () => { staffOnly("owner", "finance"); const on = a.p_moved_on || today;
+      const fp = JSON.stringify(["transfer", a.p_from_account, a.p_to_account, c2(a.p_amount), on, txt(a.p_note), txt(a.p_reference)]);
+      const again = repeatMove(a.p_request_id, fp); if (again) return M().movements.find(m => m.transfer_id === again.transfer_id && m.kind === "transfer_out");
+      if (a.p_from_account === a.p_to_account) throw dbErr("A transfer needs two different accounts");
+      const amt = moveAmt(a.p_amount); moveAcct(a.p_from_account, on); moveAcct(a.p_to_account, on); const t = "t" + (++M().tseq);
+      addMove({account_id: a.p_to_account, kind: "transfer_in", amount: amt, moved_on: on, reference: txt(a.p_reference), note: txt(a.p_note), transfer_id: t, request_id: a.p_request_id, fp});
+      return addMove({account_id: a.p_from_account, kind: "transfer_out", amount: -amt, moved_on: on, reference: txt(a.p_reference), note: txt(a.p_note), transfer_id: t, request_id: a.p_request_id, fp}); }),
+    recordOwnerMoney: a => net("recordOwnerMoney", () => { staffOnly("owner"); const on = a.p_moved_on || today;
+      if (!["in", "out"].includes(a.p_direction)) throw dbErr("Say whether the owner's money went in or out");
+      const fp = JSON.stringify(["owner_" + a.p_direction, a.p_account_id, c2(a.p_amount), on, txt(a.p_note)]);
+      const again = repeatMove(a.p_request_id, fp); if (again) return again;
+      const amt = moveAmt(a.p_amount); moveAcct(a.p_account_id, on);
+      return addMove({account_id: a.p_account_id, kind: "owner_" + a.p_direction, amount: a.p_direction === "in" ? amt : -amt, moved_on: on,
+        note: txt(a.p_note), request_id: a.p_request_id, fp}); }),
+    reverseMovement: a => net("reverseMovement", () => { staffOnly("owner", "finance");
+      const o = M().movements.find(m => m.id === a.p_movement_id); if (!o) throw dbErr("That entry does not exist");
+      if (o.kind.startsWith("owner_")) staffOnly("owner");
+      const fp = JSON.stringify(["reversal", o.transfer_id || o.id, txt(a.p_reason)]);
+      const again = repeatMove(a.p_request_id, fp); if (again) return again;
+      if (o.kind === "reversal") throw dbErr("A reversal cannot itself be reversed; record the entry again instead");
+      if (!txt(a.p_reason)) throw dbErr("Give the reason this entry is being reversed");
+      const legs = o.transfer_id ? M().movements.filter(m => m.transfer_id === o.transfer_id && m.kind.startsWith("transfer")) : [o];
+      if (legs.some(l => M().movements.some(r => r.reverses_movement_id === l.id))) throw dbErr("This entry has already been reversed");
+      const t = o.transfer_id ? "t" + (++M().tseq) : null; let first = null;
+      legs.forEach(l => { const r = addMove({account_id: l.account_id, kind: "reversal", amount: -l.amount, moved_on: today, transfer_id: t,
+        reverses_movement_id: l.id, reason: txt(a.p_reason), request_id: a.p_request_id, fp}); if (!first || l.kind === "transfer_out") first = r; });
+      return first; }),
+    addAccount: a => net("addAccount", () => { staffOnly("owner");
+      const again = a.p_request_id && M().accounts.find(x => x.request_id === a.p_request_id); if (again) return again;
+      if (!txt(a.p_name)) throw dbErr("Give the account a name");
+      if (M().accounts.some(x => x.name.toLowerCase() === a.p_name.trim().toLowerCase())) throw dbErr("There is already an account called " + a.p_name.trim());
+      if (txt(a.p_last_digits) && !/^\d{4}$/.test(txt(a.p_last_digits))) throw dbErr("Enter only the last 4 digits of the account number");
+      const acc = {id: M().accounts.length + 1, name: a.p_name.trim(), kind: a.p_kind, provider: txt(a.p_provider), last_digits: txt(a.p_last_digits),
+        status: "not_yet_active", opened_on: null, opening_balance: null, closed_on: null, request_id: a.p_request_id};
+      M().accounts.push(acc); return acc; }),
+    activateAccount: a => net("activateAccount", () => { staffOnly("owner"); const acc = M().accounts.find(x => x.id === a.p_account_id);
+      if (acc.status !== "not_yet_active") throw dbErr(`${acc.name} is already ${acc.status.replace(/_/g, " ")} and cannot be activated`);
+      if (!a.p_opened_on || a.p_opened_on > today) throw dbErr("The opening date cannot be in the future");
+      if (!(a.p_opening_balance >= 0)) throw dbErr("The opening balance must be zero or more");
+      if (M().accounts.some(x => x.kind === acc.kind && x.status === "active")) throw dbErr("Another account of that kind is already active. Close it first: for now TCP uses one active account of each kind.");
+      Object.assign(acc, {status: "active", opened_on: a.p_opened_on, opening_balance: c2(a.p_opening_balance)}); return acc; }),
+    setOpening: a => net("setOpening", () => { staffOnly("owner"); const acc = M().accounts.find(x => x.id === a.p_account_id);
+      if (acc.status !== "active") throw dbErr("Only an active account's opening balance can be set");
+      if (!txt(a.p_reason)) throw dbErr("Give the reason the opening balance is being set");
+      if (M().movements.some(m => m.account_id === acc.id && m.moved_on < a.p_opened_on)) throw dbErr("Some entries are dated before that; the opening date cannot move past them");
+      Object.assign(acc, {opened_on: a.p_opened_on, opening_balance: c2(a.p_opening_balance)}); return acc; }),
+    closeAccount: a => net("closeAccount", () => { staffOnly("owner"); const acc = M().accounts.find(x => x.id === a.p_account_id);
+      if (acc.status === "closed") return acc; if (!txt(a.p_reason)) throw dbErr("Give the reason the account is being closed");
+      Object.assign(acc, {status: "closed", closed_on: today}); return acc; }),
     sendCode: email => net("sendCode", () => { db.codeFor = email; }),
     verifyCode: (email, code) => net("verifyCode", () => {
       if (code !== "123456" || email !== db.codeFor) throw new Error("Token has expired or is invalid");
@@ -904,7 +1017,11 @@ RPC_PASS_THROUGH = {  # Back Office api method -> database function (sb.rpc(name
     "draftProduct": "draft_product_change", "discardDrafts": "discard_product_drafts", "bulkPrices": "draft_bulk_price_change",
     "draftCategory": "draft_category_change", "history": "product_history", "publish": "publish_release",
     "bringBack": "bring_back_release", "releases": "release_list", "setNotice": "set_site_notice",
-    "recordBackup": "record_backup_event"}
+    "recordBackup": "record_backup_event",
+    # R1: every money call the screens make.
+    "recordExpense": "record_expense", "recordTransfer": "record_transfer", "recordOwnerMoney": "record_owner_money",
+    "reverseMovement": "reverse_movement", "addAccount": "add_money_account", "activateAccount": "activate_money_account",
+    "setOpening": "set_account_opening", "closeAccount": "close_money_account"}
 
 
 def _rpc_inputs():
@@ -3869,8 +3986,159 @@ def test_k10_catalogue_screens_fit_a_phone(browser, width):
     for sel in ["#bulkSave", "#bulkNo", ".dk-prod >> nth=0"]:
         assert page.locator(sel).bounding_box()["height"] >= 44, sel
     page.evaluate("location.hash = '#/website'"); page.wait_for_selector("#nEdit:not([hidden])"); assert fits()
-    tabs = page.locator("#tabs a")
-    assert tabs.count() == 5
-    for i in range(5):
-        assert tabs.nth(i).bounding_box()["height"] >= 44
+    # Six tabs for the owner since R1 (Money): all on one row, each tappable.
+    tabs = page.locator("#tabs a:visible")
+    assert tabs.count() == 6
+    tops = set()
+    for i in range(6):
+        box = tabs.nth(i).bounding_box()
+        assert box["height"] >= 44
+        tops.add(round(box["y"]))
+    assert len(tops) == 1
+    assert not errors
+
+
+# ---- R1: Money tab (TCP R1 Money Accounts - Design Review, 7 Dec 2026) -------
+#   M01  the Money tab is for finance and the owner; sales never see it
+#   M02  balances per account from the receipts; an expense (Other needs a
+#        note) lowers the cash box, recorded once
+#   M03  a dropped answer: the retry carries the same request, recorded once
+#   M04  a transfer that takes the cash box below zero is recorded with a
+#        warning (never refused); reversing it undoes both sides
+#   M05  owner only: owner money and the accounts (add, then activate)
+#   M06  fits a phone
+def _money(browser, who, width=390, staff=None):
+    page, errors = _bo(browser, width=width, seed=MIX, staff=staff or TEAM, users=[OWNER, FIN, SALES], who=who, route="#/money")
+    if who is not SALES:
+        page.wait_for_selector("#monPos .dk-mon")
+    return page, errors
+
+
+def _card(page, name):
+    return page.locator("#monPos .dk-mon", has_text=name).inner_text()
+
+
+def test_m01_money_tab_for_finance_and_owner_only(browser):
+    page, errors = _money(browser, SALES)
+    page.wait_for_function("location.hash === '#/'")
+    assert not page.locator("#tabMoney").is_visible()
+    assert not page.locator("#monV").is_visible()
+    assert "moneyOverview" not in page.evaluate("__db.calls")
+    page2, errors2 = _money(browser, FIN)
+    assert page2.locator("#tabMoney").is_visible()
+    assert not errors and not errors2
+
+
+def test_m02_balances_and_an_expense(browser):
+    page, errors = _money(browser, FIN)
+    # MIX: cash receipts of 300 and 750, nothing by MoMo.
+    assert "GH₵1,050.00" in _card(page, "Depot cash box")
+    assert "GH₵0.00" in _card(page, "MTN MoMo wallet")
+    assert "Old bank account" not in page.inner_text("#monPos")      # closed, history only
+    assert not page.locator("#monAccts").is_visible()                 # accounts: owner only
+    page.click("#monAdd")
+    assert not page.locator('#monForm label.own').first.is_visible()   # owner money: owner only
+    page.select_option("#mCat", label="Other")
+    assert "required" in page.inner_text("#mNoteLabel")
+    page.fill("#mAmt", "50")
+    page.click("#mSave")
+    assert "Add a note" in page.inner_text("#mErr")
+    assert page.evaluate("__db.money.movements.length") == 0
+    page.fill("#mNote", "Padlock for the store")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
+    assert "GH₵1,000.00" in _card(page, "Depot cash box")
+    assert "Expense · Other" in page.inner_text("#monRows")
+    assert page.evaluate("__db.money.movements.length") == 1
+    assert page.evaluate("__rpcChecked") >= 1
+    assert not errors
+
+
+def test_m03_dropped_reply_records_once(browser):
+    page, errors = _money(browser, FIN)
+    page.click("#monAdd")
+    page.select_option("#mCat", label="Fuel")
+    page.fill("#mAmt", "120")
+    page.evaluate("__db.dropReply = 1")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.includes('no connection')")
+    assert page.evaluate("__db.money.movements.length") == 1   # the database did record it
+    page.click("#mSave")                                        # the retry: same request
+    page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
+    assert page.evaluate("__db.money.movements.length") == 1
+    assert "GH₵930.00" in _card(page, "Depot cash box")
+    assert not errors
+
+
+def test_m04_transfer_below_zero_then_reversed(browser):
+    page, errors = _money(browser, OWNER)
+    page.click("#monAdd")
+    page.check('input[name="mk"][value="transfer"]')
+    assert page.locator("#mToBox").is_visible() and not page.locator("#mCatBox").is_visible()
+    page.select_option("#mAcct", label="Depot cash box")
+    page.select_option("#mTo", label="MTN MoMo wallet")
+    page.fill("#mAmt", "2000")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
+    assert "below zero" in page.inner_text("#monMsg")
+    assert page.locator("#monPos .dk-mon.warn", has_text="Depot cash box").count() == 1
+    assert "−GH₵950.00" in _card(page, "Depot cash box")
+    assert "GH₵2,000.00" in _card(page, "MTN MoMo wallet")
+    assert "Moved to MTN MoMo wallet" in page.inner_text("#monRows")
+    page.locator("#monRows [data-rev]").first.click()
+    assert "both sides" in page.inner_text("#monRevWhat")
+    page.click("#monRevYes")
+    assert "Give the reason" in page.inner_text("#monRevErr")
+    page.fill("#monRevWhy", "Cash never left the box")
+    page.click("#monRevYes")
+    page.wait_for_function("document.querySelector('#monRowsMsg').textContent === 'Reversed.'")
+    assert "GH₵1,050.00" in _card(page, "Depot cash box")
+    assert "GH₵0.00" in _card(page, "MTN MoMo wallet")
+    assert page.evaluate("__db.money.movements.filter(m => m.kind === 'reversal').length") == 2
+    assert page.locator("#monRows [data-rev]").count() == 0       # nothing left to reverse
+    assert not errors
+
+
+def test_m05_owner_money_and_accounts(browser):
+    page, errors = _money(browser, OWNER)
+    page.click("#monAdd")
+    page.check('input[name="mk"][value="owner_out"]')
+    assert "Taken from" in page.inner_text("#mAcctLabel")
+    page.fill("#mAmt", "100")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
+    assert "Owner took money out" in page.inner_text("#monRows")
+    # Accounts: add the new business account, then activate it.
+    assert page.locator("#monAccts").is_visible()
+    page.click("#acAdd")
+    page.fill("#acName", "GCB business account")
+    page.select_option("#acKind", "bank")
+    page.fill("#acLast", "44a1")
+    page.click("#acYes")
+    assert "last 4 digits" in page.inner_text("#acErr")
+    page.fill("#acLast", "4417")
+    page.click("#acYes")
+    page.wait_for_function("document.querySelector('#acMsg').textContent === 'Saved.'")
+    assert "Not yet active" in page.locator("#acRows .dk-led", has_text="GCB business account").inner_text()
+    page.locator("#acRows [data-ac='activate']").click()
+    page.fill("#acBal", "0")
+    page.click("#acYes")
+    page.wait_for_function("document.querySelector('#acMsg').textContent === 'Saved.'")
+    assert "GH₵0.00" in _card(page, "GCB business account")
+    assert "····4417" in _card(page, "GCB business account")
+    assert not errors
+
+
+@pytest.mark.parametrize("width", [360, 390])
+def test_m06_fits_a_phone(browser, width):
+    page, errors = _money(browser, OWNER, width=width)
+    page.click("#monAdd")
+    page.wait_for_timeout(300)
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    # Six tabs: none cut off or spilling past its own box.
+    assert page.evaluate("""[...document.querySelectorAll('#tabs a')].filter(a => !a.hidden && (a.scrollWidth > a.clientWidth + 1
+      || a.getBoundingClientRect().left < 0 || a.getBoundingClientRect().right > innerWidth)).length""") == 0
+    for a in page.locator("#tabs a").all():
+        if a.is_visible():
+            assert a.bounding_box()["height"] >= 44
     assert not errors

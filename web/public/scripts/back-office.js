@@ -25,6 +25,7 @@
      8c. Payments tab, cancelling invoices (phase 2.1)
      8d. Credit notes (phase 2.3)
      8e. Catalogue and Website (catalogue pull request 1)
+     8f. Money (R1: accounts, balances, expenses, transfers, owner money)
      9. Screens and the address (Home, Invoices, one invoice, New invoice)
     10. Start
    =========================================================================== */
@@ -164,6 +165,19 @@ function supabaseApi(){
     setNotice:a=>sb.rpc("set_site_notice",a).then(out),
     recordBackup:a=>sb.rpc("record_backup_event",a).then(out),
     webStatus:()=>sb.rpc("website_status").then(out),
+    // R1: money accounts. money_overview gives one day: each account's book
+    // balance, the day's entries, the categories and the accounts. Each
+    // recording call takes a request id, made once when the form opens and
+    // kept for every retry, so the database never records it twice.
+    moneyOverview:day=>sb.rpc("money_overview",{p_day:day}).then(out),
+    recordExpense:a=>sb.rpc("record_expense",a).then(out),
+    recordTransfer:a=>sb.rpc("record_transfer",a).then(out),
+    recordOwnerMoney:a=>sb.rpc("record_owner_money",a).then(out),
+    reverseMovement:a=>sb.rpc("reverse_movement",a).then(out),
+    addAccount:a=>sb.rpc("add_money_account",a).then(out),
+    activateAccount:a=>sb.rpc("activate_money_account",a).then(out),
+    setOpening:a=>sb.rpc("set_account_opening",a).then(out),
+    closeAccount:a=>sb.rpc("close_money_account",a).then(out),
     // A page of the Invoices list (invoice_list). Order: newest first, then
     // the id, so two invoices started at the same moment always keep the same
     // order and paging never skips or repeats one. terms: see searchTerms().
@@ -245,6 +259,8 @@ async function enter(){
   // Finance sees Home and the invoices, read-only (spec section 7): no New
   // invoice tab. The database refuses them saving or issuing anyway.
   ["#tabNew","#hNew","#newBtn2"].forEach(s=>show(s,canEdit()));
+  // R1: the Money tab is for finance and the owner (sales record receipts only).
+  show("#tabMoney",canMoney());
   try{PRODUCTS=await api.products()||[];if(!PRODUCTS.length)await stillStaff();}
   catch(err){const k=kind(err);if(k==="revoked")return revoke("Your access has ended. Ask the owner if this is a mistake.");if(k==="expired")return expire();}
   fillAdd();screen("tool");restore();
@@ -2450,11 +2466,208 @@ async function showWebAlerts(){
   $("#hWebRows").innerHTML=rows.join("");show("#hWeb",rows.length>0);
 }
 
+// ---- 8f. Money (R1: accounts, balances, expenses, transfers, owner money) ----
+// Follows "TCP R1 Money Accounts - Design Review" (agreed 7 Dec 2026). The
+// database works out every balance (money_overview); this screen only shows
+// it and asks. Finance and the owner see it; only the owner records owner
+// money and changes accounts. Nothing here is ever edited: a mistake is
+// undone with a reversal, which needs a reason.
+const canMoney=()=>!!ME&&(ME.role==="owner"||ME.role==="finance");
+let MON={day:null,data:null,seq:0,form:null,rev:null,ac:null};
+const ACCT_KIND={cash:"Cash",mobile_money:"Mobile Money",bank:"Bank"};
+const ACCT_STATUS={active:"Active",not_yet_active:"Not yet active",closed:"Closed"};
+const isDay=d=>/^\d{4}-\d{2}-\d{2}$/.test(d||"");
+const acct=id=>((MON.data&&MON.data.accounts)||[]).find(a=>+a.id===+id)||{name:"Account "+id};
+const activeAccts=()=>((MON.data&&MON.data.accounts)||[]).filter(a=>a.status==="active");
+const sm=v=>smoney(toP(v));
+// Opens the Money tab on a day (today when none or not a real past day).
+async function showMoney(params){
+  view("#monV","money");
+  const max=(MON.data&&MON.data.today)||today();
+  let day=params.get("day");if(!isDay(day)||day>max)day=max;
+  MON.day=day;const my=++MON.seq;
+  $("#monDay").value=day;$("#monDay").max=max;
+  ["#monMsg","#monRowsMsg","#acMsg"].forEach(e=>$(e).textContent="");
+  show("#monForm",false);show("#monRevBox",false);show("#acEdit",false);MON.form=null;MON.rev=null;MON.ac=null;
+  $("#monPos").innerHTML='<p class="dk-help">Loading…</p>';$("#monRows").innerHTML="";
+  let d;try{d=await api.moneyOverview(day);}catch(err){if(my===MON.seq){$("#monPos").innerHTML="";readFailed(err,"#monMsg");}return;}
+  if(my!==MON.seq)return;
+  MON.data=d;$("#monDay").max=d.today;
+  renderMoney();
+}
+function renderMoney(){
+  const d=MON.data,isToday=d.day===d.today;
+  $("#monRowsTitle").textContent=isToday?"Today's entries":"Entries on "+shortDate(d.day);
+  // One card per account: the book balance at the end of the day.
+  $("#monPos").innerHTML=(d.positions||[]).filter(p=>p.status!=="closed"||p.book_balance!==null).map(p=>{
+    const name=esc(p.name)+(p.last_digits?` <small>····${esc(p.last_digits)}</small>`:"");
+    if(p.book_balance===null){
+      const why=p.opened_on?`Opens on ${shortDate(p.opened_on)}: no balance before then.`:"History only: no opening balance.";
+      return`<div class="dk-mon"><span class="dk-mon-top"><b>${name}</b><i class="dk-badge">${esc(ACCT_STATUS[p.status]||p.status)}</i></span><small>${why}</small></div>`;}
+    const low=toP(p.book_balance)<0;
+    return`<div class="dk-mon${low?" warn":""}"><span class="dk-mon-top"><b>${name}</b><i class="dk-badge">${esc(ACCT_STATUS[p.status]||p.status)}</i></span>
+      <span class="dk-mon-bal">${sm(p.book_balance)}</span>
+      <small>Start of day ${sm(p.start_balance)} · In ${money(toP(p.money_in))} · Out ${money(toP(p.money_out))}</small>
+      ${low?'<small class="dk-mon-warn">Below zero: an entry is probably missing or wrong. Check the day\'s entries.</small>':""}</div>`;
+  }).join("")||'<p class="dk-help">No accounts yet.</p>';
+  show("#monAdd",activeAccts().length>0);
+  // The day's entries, in the order they were recorded.
+  const rows=d.rows||[];
+  $("#monRows").innerHTML=rows.length?rows.map(rowMoney).join(""):'<p class="dk-help">Nothing recorded on this day.</p>';
+  $("#monRows").querySelectorAll("[data-rev]").forEach(b=>b.onclick=()=>askReverse(+b.dataset.rev));
+  show("#monAccts",isOwner());if(isOwner())renderAccounts();
+}
+function rowMoney(r){
+  const a=acct(r.account_id),amt=toP(r.amount);
+  let what,sub=esc(a.name);
+  if(r.type==="receipt"){
+    what=`<a href="#/receipt/${r.id}">${esc({payment:"Payment",correction:"Correction",refund:"Refund"}[r.kind]||r.kind)} ${esc(r.receipt_no)}</a>`;
+    sub+=` · ${esc(r.invoice_no||"")}${r.reference?" · Ref "+esc(r.reference):""}`;
+    if(r.counted===false)sub+=` · <i class="dk-kind">Before the opening balance: not counted</i>`;
+  }else{
+    const other=r.other_account_id?esc(acct(r.other_account_id).name):"";
+    what={expense:"Expense · "+esc(r.category||""),transfer_out:"Moved to "+other,transfer_in:"Moved from "+other,
+          owner_in:"Owner put money in",owner_out:"Owner took money out",reversal:"Reversal"}[r.kind]||esc(r.kind);
+    if(r.kind==="reversal"&&r.reason)sub+=` · ${esc(r.reason)}`;
+    if(r.note)sub+=` · ${esc(r.note)}`;
+    if(r.reference)sub+=` · Ref ${esc(r.reference)}`;
+    if(r.reversed)what+=' <i class="dk-kind k-correction">Reversed</i>';
+  }
+  const own=r.kind==="owner_in"||r.kind==="owner_out";
+  const canRev=r.type==="movement"&&r.kind!=="reversal"&&!r.reversed&&(isOwner()||!own);
+  return`<div class="dk-led"><span class="dk-led-top"><b>${what}</b><span class="amt${amt<0?" out":""}">${smoney(amt)}</span></span>
+    <span class="dk-led-bot"><small>${sub}</small>${canRev?`<button type="button" class="dk-btn" data-rev="${r.id}">Reverse</button>`:""}</span></div>`;
+}
+
+// ---- Reversing an entry: a reason, then the database writes the opposite.
+function askReverse(id){
+  const r=(MON.data.rows||[]).find(x=>x.type==="movement"&&+x.id===id);if(!r)return;
+  MON.rev={id,req:newId()};
+  const both=r.kind==="transfer_in"||r.kind==="transfer_out";
+  $("#monRevWhat").textContent=`Reverse ${money(Math.abs(toP(r.amount)))} in ${acct(r.account_id).name}${both?" (both sides of the move)":""}? It stays on record, with your reason, and the opposite entry is dated today.`;
+  $("#monRevWhy").value="";$("#monRevErr").textContent="";show("#monRevBox",true);$("#monRevWhy").focus();
+}
+$("#monRevNo").onclick=()=>{MON.rev=null;show("#monRevBox",false);};
+$("#monRevYes").onclick=async()=>{
+  if(!MON.rev)return;const why=$("#monRevWhy").value.trim();
+  if(!why){$("#monRevErr").textContent="Give the reason.";return;}
+  const b=$("#monRevYes");busy(b,true,"Reversing…");
+  try{await api.reverseMovement({p_movement_id:MON.rev.id,p_reason:why,p_request_id:MON.rev.req});
+    MON.rev=null;show("#monRevBox",false);await showMoney(new URLSearchParams({day:MON.day}));$("#monRowsMsg").textContent="Reversed.";}
+  catch(err){if(kind(err)==="refused")MON.rev.req=newId();failed(err,"#monRevErr");}
+  finally{busy(b,false);}
+};
+
+// ---- Recording money out or in --------------------------------------------
+function moneyKind(){const c=document.querySelector('input[name="mk"]:checked');return c?c.value:"expense";}
+function fillAcctSelect(sel,skip){
+  $(sel).innerHTML=activeAccts().filter(a=>+a.id!==+skip).map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("");}
+function moneyFormShape(){
+  const k=moneyKind(),cat=((MON.data.categories)||[]).find(c=>+c.id===+$("#mCat").value);
+  $("#mAcctLabel").textContent={expense:"Paid from",transfer:"Moved from",owner_in:"Put into",owner_out:"Taken from"}[k];
+  show("#mToBox",k==="transfer");show("#mCatBox",k==="expense");show("#mRefBox",k==="expense"||k==="transfer");
+  if(k==="transfer"){const keep=$("#mTo").value;fillAcctSelect("#mTo",$("#mAcct").value);if([...$("#mTo").options].some(o=>o.value===keep))$("#mTo").value=keep;}
+  $("#mNoteLabel").textContent=k==="expense"&&cat&&cat.needs_note?"Note (required: what was it for?)":"Note (optional)";
+}
+$("#monAdd").onclick=()=>{
+  if(!MON.data)return;
+  MON.form={req:newId()};
+  document.querySelectorAll('#monForm label.own').forEach(l=>l.hidden=!isOwner());
+  document.querySelector('input[name="mk"][value="expense"]').checked=true;
+  fillAcctSelect("#mAcct");
+  $("#mCat").innerHTML=(MON.data.categories||[]).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  $("#mAmt").value="";$("#mNote").value="";$("#mRef").value="";
+  $("#mDate").value=MON.day;$("#mDate").max=MON.data.today;
+  $("#mErr").textContent="";$("#mMsg").textContent="";
+  moneyFormShape();show("#monForm",true);$("#monForm").scrollIntoView({block:"start"});
+};
+document.querySelectorAll('input[name="mk"]').forEach(r=>r.onchange=moneyFormShape);
+["#mAcct","#mCat"].forEach(s=>$(s).onchange=moneyFormShape);
+$("#mCancel").onclick=()=>{MON.form=null;show("#monForm",false);};
+$("#mSave").onclick=async()=>{
+  if(!MON.form)return;
+  const k=moneyKind(),amt=num($("#mAmt").value),day=$("#mDate").value,note=$("#mNote").value.trim(),ref=$("#mRef").value.trim();
+  const from=+$("#mAcct").value,to=+$("#mTo").value,cat=((MON.data.categories)||[]).find(c=>+c.id===+$("#mCat").value);
+  const err=t=>{$("#mErr").textContent=t;};
+  if(!(amt>0))return err("Enter the amount.");
+  if(!isDay(day))return err("Enter the date the money moved.");
+  if(day>MON.data.today)return err("The date cannot be in the future.");
+  if(!from)return err("Choose the account.");
+  if(k==="transfer"&&(!to||to===from))return err("Choose the account the money moved into.");
+  if(k==="expense"&&!cat)return err("Choose the expense category.");
+  if(k==="expense"&&cat.needs_note&&!note)return err(`Add a note saying what the "${cat.name}" expense was for.`);
+  err("");
+  const b=$("#mSave");busy(b,true,"Recording…");
+  try{
+    const req=MON.form.req;
+    if(k==="expense")await api.recordExpense({p_account_id:from,p_category_id:cat.id,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req});
+    else if(k==="transfer")await api.recordTransfer({p_from_account:from,p_to_account:to,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req});
+    else await api.recordOwnerMoney({p_account_id:from,p_direction:k==="owner_in"?"in":"out",p_amount:amt,p_moved_on:day,p_note:note||null,p_request_id:req});
+    MON.form=null;show("#monForm",false);
+    await showMoney(new URLSearchParams({day}));
+    if(location.hash!=="#/money?day="+day){SKIP=true;location.hash="#/money?day="+day;HERE=location.hash;}
+    // Warn, never refuse: a balance below zero usually means a missing entry.
+    const low=(MON.data.positions||[]).filter(p=>(+p.account_id===from||+p.account_id===to)&&p.book_balance!==null&&toP(p.book_balance)<0);
+    $("#monMsg").textContent="Recorded."+(low.length?` ${low.map(p=>p.name).join(" and ")} ${low.length>1?"are":"is"} now below zero on this day: an entry is probably missing or wrong.`:"");
+  }catch(e){
+    // A clear refusal: nothing was saved, so the next try is a new request.
+    // No connection: keep the same request, so a retry never records twice.
+    if(kind(e)==="refused")MON.form.req=newId();
+    failed(e,"#mErr");
+  }finally{busy(b,false);}
+};
+$("#monDay").onchange=()=>{const v=$("#monDay").value;if(isDay(v))go("#/money?day="+v);};
+$("#monToday").onclick=()=>go("#/money");
+
+// ---- The owner's accounts ---------------------------------------------------
+function renderAccounts(){
+  const list=(MON.data.accounts||[]);
+  $("#acRows").innerHTML=list.map(a=>{
+    const info=a.status==="active"?`Opened ${shortDate(a.opened_on)} with ${money(toP(a.opening_balance))}`
+      :a.status==="closed"?`Closed ${shortDate(a.closed_on)}`:"Receives nothing until activated";
+    const btns=a.status==="not_yet_active"?`<button type="button" class="dk-btn" data-ac="activate" data-id="${a.id}">Activate</button>`
+      :a.status==="active"?`<button type="button" class="dk-btn" data-ac="opening" data-id="${a.id}">Set opening</button><button type="button" class="dk-btn ghost" data-ac="close" data-id="${a.id}">Close</button>`:"";
+    return`<div class="dk-led"><span class="dk-led-top"><b>${esc(a.name)}${a.last_digits?" ····"+esc(a.last_digits):""}</b><i class="dk-badge">${esc(ACCT_STATUS[a.status]||a.status)}</i></span>
+      <span class="dk-led-bot"><small>${esc(ACCT_KIND[a.kind]||a.kind)}${a.provider?" · "+esc(a.provider):""} · ${esc(info)}</small><span class="dk-row">${btns}</span></span></div>`;
+  }).join("");
+  $("#acRows").querySelectorAll("[data-ac]").forEach(b=>b.onclick=()=>openAccount(b.dataset.ac,+b.dataset.id));
+}
+function openAccount(mode,id){
+  const a=id?acct(id):null;MON.ac={mode,id,req:newId()};
+  $("#acTitle").textContent={add:"Add an account",activate:"Activate "+(a&&a.name),opening:"Set the opening balance of "+(a&&a.name),close:"Close "+(a&&a.name)}[mode];
+  $("#acYes").textContent={add:"Add it (not yet active)",activate:"Activate",opening:"Set it",close:"Close the account"}[mode];
+  show("#acNewBox",mode==="add");show("#acOpenBox",mode==="activate"||mode==="opening");show("#acWhyBox",mode==="opening"||mode==="close");
+  ["#acName","#acProv","#acLast","#acBal","#acWhy"].forEach(s=>$(s).value="");
+  $("#acOn").value=mode==="opening"&&a?a.opened_on:MON.data.today;$("#acOn").max=MON.data.today;
+  if(mode==="opening"&&a)$("#acBal").value=String(a.opening_balance);
+  $("#acErr").textContent="";$("#acMsg").textContent="";show("#acEdit",true);show("#acAdd",false);
+}
+$("#acAdd").onclick=()=>openAccount("add");
+$("#acNo").onclick=()=>{MON.ac=null;show("#acEdit",false);show("#acAdd",true);};
+$("#acYes").onclick=async()=>{
+  const m=MON.ac;if(!m)return;const err=t=>{$("#acErr").textContent=t;};
+  const bal=num($("#acBal").value),on=$("#acOn").value,why=$("#acWhy").value.trim();
+  if(m.mode==="add"&&!$("#acName").value.trim())return err("Give the account a name.");
+  if(m.mode==="add"&&$("#acLast").value.trim()&&!/^\d{4}$/.test($("#acLast").value.trim()))return err("Enter only the last 4 digits.");
+  if((m.mode==="activate"||m.mode==="opening")&&(!isDay(on)||on>MON.data.today))return err("Enter the opening date (not in the future).");
+  if((m.mode==="activate"||m.mode==="opening")&&!(bal>=0))return err("Enter the money in the account that morning (0 or more).");
+  if((m.mode==="opening"||m.mode==="close")&&!why)return err("Give the reason.");
+  err("");const b=$("#acYes");busy(b,true,"Saving…");
+  try{
+    if(m.mode==="add")await api.addAccount({p_name:$("#acName").value.trim(),p_kind:$("#acKind").value,p_provider:$("#acProv").value.trim()||null,p_last_digits:$("#acLast").value.trim()||null,p_request_id:m.req});
+    else if(m.mode==="activate")await api.activateAccount({p_account_id:m.id,p_opened_on:on,p_opening_balance:bal});
+    else if(m.mode==="opening")await api.setOpening({p_account_id:m.id,p_opened_on:on,p_opening_balance:bal,p_reason:why});
+    else await api.closeAccount({p_account_id:m.id,p_reason:why});
+    MON.ac=null;await showMoney(new URLSearchParams({day:MON.day}));$("#acMsg").textContent="Saved.";
+  }catch(e){if(kind(e)==="refused"&&MON.ac)MON.ac.req=newId();failed(e,"#acErr");}
+  finally{busy(b,false);}
+};
+
 // ---- 9. Screens and the address -----------------------------------------------
 // One page, four screens, picked by the part of the address after "#/":
 //   #/  Home · #/invoices  the list · #/invoice/<id>  one invoice · #/new
 // Anything else after "#" (a sign-in link's details) is not a screen.
-const VIEWS=["#homeV","#listV","#ledV","#notesV","#catV","#webV","#invV"];
+const VIEWS=["#homeV","#listV","#ledV","#notesV","#catV","#webV","#monV","#invV"];
 let HERE="#/",SKIP=false;   // HERE: the screen shown now (for "Go back")
 const canEdit=()=>!!ME&&(ME.role==="owner"||ME.role==="sales");
 function view(name,tab){VIEWS.forEach(v=>show(v,v===name));
@@ -2473,6 +2686,7 @@ function parseRoute(){
   if(parts[0]==="notes")return{name:"notes",params};
   if(parts[0]==="catalogue")return{name:"catalogue",params};
   if(parts[0]==="website")return{name:"website",params};
+  if(parts[0]==="money")return{name:"money",params};
   if(parts[0]==="invoice"&&/^\d+$/.test(parts[1]||"")&&parts[2]==="credit")return{name:"credit-form",id:+parts[1],params};
   if(parts[0]==="invoice"&&/^\d+$/.test(parts[1]||""))return{name:"invoice",id:+parts[1],params};
   if(parts[0]==="credit"&&/^\d+$/.test(parts[1]||""))return{name:"credit",id:+parts[1],params};
@@ -2502,6 +2716,7 @@ async function route(){
   if(r.name==="notes")return showNotes(r.params);
   if(r.name==="catalogue")return showCatalogue();
   if(r.name==="website")return showWebsite();
+  if(r.name==="money"){if(!canMoney())return go("#/");return showMoney(r.params);}
   if(r.name==="receipt"){view("#invV","invoices");return showReceipt(r.id);}
   if(r.name==="credit-form"){view("#invV","invoices");return openCredit(r.id);}
   if(r.name==="credit"){view("#invV","invoices");CN=null;return showCredit(r.id);}

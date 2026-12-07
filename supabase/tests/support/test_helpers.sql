@@ -98,6 +98,39 @@ begin
 end;
 $$;
 
+-- R1 (20261207140000): a bank receipt needs an active bank account. Tests
+-- that record bank receipts open a "Test bank" (opened long ago with GH₵0,
+-- so every test receipt counts) and may close it again. Tests only: real
+-- accounts are added and activated by the owner's account functions.
+create function tcp_test.open_test_bank()
+returns bigint
+language plpgsql security definer
+as $$
+declare
+  acct bigint;
+begin
+  select id into acct from public.money_accounts where kind = 'bank' and status = 'active';
+  if acct is null then
+    insert into public.money_accounts (name, kind, status, opened_on, opening_balance, opening_reason)
+    values ('Test bank ' || (select count(*) + 1 from public.money_accounts where kind = 'bank'),
+            'bank', 'active', date '2000-01-01', 0, 'tests')
+    returning id into acct;
+  end if;
+  return acct;
+end;
+$$;
+create function tcp_test.close_test_bank()
+returns void
+language plpgsql security definer
+as $$
+begin
+  perform set_config('tcp.money_account_change', 'on', true);
+  update public.money_accounts set status = 'closed', closed_on = current_date, close_reason = 'tests'
+   where kind = 'bank' and status = 'active';
+  perform set_config('tcp.money_account_change', 'off', true);
+end;
+$$;
+
 grant execute on all functions in schema tcp_test to anon, authenticated, service_role;
 
 insert into auth.users (id, email) values

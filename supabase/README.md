@@ -49,6 +49,10 @@ supabase/
 | `site_live` | The release the website shows |
 | `site_notice`, `site_notice_changes` | The emergency notice and every change to it |
 | `backup_events` | Backups made, verified and restore-tested, with their evidence. Never edited or deleted |
+| `money_accounts` | R1: places money sits (depot cash box, MTN MoMo wallet, old bank account, later the new business account): kind, last 4 digits only, status (not yet active, active, closed), opening date and balance. One active account per kind for now. Changed only by the owner's account functions; never deleted |
+| `payment_accounts` | R1: the account each payment, correction and refund went into, written by the database in the same step as the receipt. Never changed |
+| `expense_categories` | R1: the allowed expense types (the 8 agreed on 1 Dec 2026; "Other" needs a note). The owner can add more; none is changed or removed |
+| `money_movements` | R1: money in or out that is not a customer receipt: expenses, transfers between accounts (two legs, never income), owner money in or out, and reversals. Never edited or deleted |
 
 Totals, balances and statuses are never stored. They are calculated by the
 `invoice_summary` view every time, so they can't go out of step with the
@@ -72,6 +76,14 @@ payments. Statuses are draft, unpaid, part paid, paid, overdue and cancelled.
    - wrong invoice: `cancel_invoice` with a reason (only once no money is held
      against it), then issue a replacement
 
+Since R1 every receipt belongs to a money account, and `account_position(day)`
+gives each account's book balance: its opening balance plus the plain sum of
+every signed row counted for it up to that day. An opening balance is a count
+taken the morning of the opening date, so receipts dated earlier (and
+corrections of them) stay linked but do not count; a refund always counts.
+Expenses, transfers and owner money are recorded with `record_expense`,
+`record_transfer` and `record_owner_money`, and undone with `reverse_movement`.
+
 ## Who can do what
 
 | Action | Owner | Sales | Finance | Logged in, not staff | Public |
@@ -88,8 +100,16 @@ payments. Statuses are draft, unpaid, part paid, paid, overdue and cancelled.
 | Catalogue: draft changes, publish and bring back releases, price history | ✓ | – | – | – | – |
 | Site notice; switching credit notes on or off | ✓ | – | – | – | – |
 | Record a backup event from the screen; read backup status on Home | ✓ | – | – | – | – |
+| See money accounts and book balances (Money tab) | ✓ | – | ✓ | – | – |
+| Record an expense or a transfer between accounts; reverse one | ✓ | – | ✓ | – | – |
+| Record or reverse owner money in or out | ✓ | – | – | – | – |
+| Add, activate or close a money account; set its opening balance; add an expense category | ✓ | – | – | – | – |
 | Add staff, change a role, switch staff off | owner only, outside the app (see below) | – | – | – | – |
 | Read the public price list (`public_catalogue`) and the site notice | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+The money rows (R1) were approved by Daniel on 7 Dec 2026: owner money and
+its reversal are the owner's alone, so finance can never undo a movement it
+could not have made.
 
 The credit-note rows were approved by Daniel on 6 Dec 2026 (Checkpoint 8):
 sales can flag a billing mistake for the owner or finance to handle, and only
@@ -160,6 +180,8 @@ folder (`.github/workflows/database-tests.yml`).
 | `35_backups_removal` | The prepared removal of the backups migration puts the structure, functions and rights back exactly |
 | `36_service_role_hardening` | Supabase's `service_role` has no right at all on any TCP table, view or sequence, and none on tables a future migration creates; signed in as it, emptying, reading or deleting invoices, payments, lines, customers or staff is refused; every TCP table has a guard against emptying that stops even the owner (a restore's replica mode still passes); nobody else's rights moved; the prepared removal works |
 | `42_c8_cancel_guard_and_defaults` | Checkpoint 8: an invoice holding money or with an active credit note can't be cancelled even by a change made straight in the database, and can be once refunded or the credit note cancelled; drafts can still be discarded; a new table, sequence or function in either TCP schema gives nothing to the public or signed-in users; every table in public has row security, tcp_private gives them nothing, no TCP table or view can be written by them, every view except the public price list runs as the person asking, and the public runs only the site notice; the prepared removal and re-applying |
+| `43_r1_money_accounts` | R1: the starting accounts and the 8 categories; the design's worked day exactly (cash box 1,200, MTN wallet 5,000, receipts 5,500 as entered and 5,000 after corrections, the transfer in neither); a correction of 500 lowers the balance by exactly 500; the opening-balance cutover case by case; closed and not-yet-active accounts take nothing, one active account per kind, an old bank receipt can still be corrected; transfers, expenses (Other needs a note), owner money, backdating within the account's dates, below zero allowed and flagged; movements never edited, reversals once, with a reason, a transfer whole; repeated requests; every permission refusal; nothing reachable directly |
+| `44_r1_existing_removal_races` | R1: applying it changes no invoice, receipt, Home figure or backup check figure, links every past receipt to the account of its method and opens each account on its earliest receipt with GH₵0; the prepared removal changes nothing either and puts R0's rules back, and refuses (changing nothing) while a reference is live on two accounts of one kind or any money movement exists; at the same moment, two transfers from one account both land, a repeated expense or transfer request is recorded once, two reversals of one entry: one wins, one MoMo reference on two invoices: one wins |
 | `10_concurrency` | 20 invoices issued at the same moment get 0001 to 0020 with no gaps or repeats; two payments, two refunds or two corrections racing each other can never overpay or double up |
 
 The race tests were themselves checked: with the payment lock removed,

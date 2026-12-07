@@ -15,6 +15,9 @@
                        or read-only (finance); an issued or cancelled invoice
                        is always read-only, with Share and PDF
      #/new             A new invoice (the phase 1 desk, unchanged)
+     #/money           R1: each money account's book balance on a day, the
+                       day's entries, recording expenses, transfers and
+                       owner money (finance and owner; accounts: owner)
 
    WHERE THE RULES LIVE
    Every rule (who may do what, numbering, totals, what can change) is in
@@ -453,6 +456,113 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       </div>
     </section>
 
+    <!-- R1 (7 Dec 2026): Money. Each account's book balance on a day, the
+         day's entries, and recording money that is not a customer receipt.
+         Finance and owner only; the owner also manages the accounts.
+         Design: "TCP R1 Money Accounts - Design Review". -->
+    <section id="monV" hidden>
+      <div class="dk-card">
+        <h2>Money</h2>
+        <div class="dk-row dk-monday">
+          <label for="monDay" class="sr">Day</label>
+          <input id="monDay" type="date">
+          <button type="button" id="monToday" class="dk-btn">Today</button>
+        </div>
+        <p class="dk-help">Book balance: what TCP's own records say each account should hold at the end of the day. Checking it against the cash count and the MoMo statement comes in a later update.</p>
+        <div id="monPos" class="dk-monpos" aria-live="polite"></div>
+        <button type="button" id="monAdd" class="dk-btn primary dk-wide">Record money out or in</button>
+        <p id="monMsg" class="dk-msg" role="alert"></p>
+      </div>
+
+      <div id="monForm" class="dk-card" hidden>
+        <h2>Record money out or in</h2>
+        <fieldset class="dk-methods"><legend>What happened</legend>
+          <label><input type="radio" name="mk" value="expense"> Expense</label>
+          <label><input type="radio" name="mk" value="transfer"> Moved between accounts</label>
+          <label class="own"><input type="radio" name="mk" value="owner_in"> Owner put money in</label>
+          <label class="own"><input type="radio" name="mk" value="owner_out"> Owner took money out</label>
+        </fieldset>
+        <label for="mAcct" id="mAcctLabel">Paid from</label>
+        <select id="mAcct"></select>
+        <div id="mToBox" hidden>
+          <label for="mTo">Moved into</label>
+          <select id="mTo"></select>
+        </div>
+        <div id="mCatBox" hidden>
+          <label for="mCat">Expense category</label>
+          <select id="mCat"></select>
+        </div>
+        <label for="mAmt">Amount (GH₵)</label>
+        <input id="mAmt" type="text" inputmode="decimal" autocomplete="off">
+        <label for="mDate">Date the money moved</label>
+        <input id="mDate" type="date">
+        <label for="mNote" id="mNoteLabel">Note (optional)</label>
+        <textarea id="mNote" rows="2" maxlength="500"></textarea>
+        <div id="mRefBox">
+          <label for="mRef">Reference (optional, e.g. MoMo transaction ID)</label>
+          <input id="mRef" maxlength="80" autocomplete="off">
+        </div>
+        <p id="mErr" class="dk-lerr" role="alert"></p>
+        <div class="dk-row">
+          <button type="button" id="mSave" class="dk-btn primary">Record it</button>
+          <button type="button" id="mCancel" class="dk-btn ghost">Cancel</button>
+        </div>
+        <p id="mMsg" class="dk-msg" role="alert"></p>
+      </div>
+
+      <div class="dk-card">
+        <h2 id="monRowsTitle">Entries</h2>
+        <div id="monRows" class="dk-list"></div>
+        <div id="monRevBox" hidden>
+          <p id="monRevWhat" class="dk-help"></p>
+          <label for="monRevWhy">Why is it being reversed?</label>
+          <input id="monRevWhy" maxlength="500" autocomplete="off" placeholder="e.g. Typed 1,000 instead of 100">
+          <p id="monRevErr" class="dk-lerr" role="alert"></p>
+          <div class="dk-row">
+            <button type="button" id="monRevYes" class="dk-btn primary">Reverse it</button>
+            <button type="button" id="monRevNo" class="dk-btn ghost">Cancel</button>
+          </div>
+        </div>
+        <p id="monRowsMsg" class="dk-msg" role="alert"></p>
+      </div>
+
+      <div id="monAccts" class="dk-card" hidden>
+        <h2>Accounts</h2>
+        <p class="dk-help">Only the owner sees this. Every change is kept in the audit log.</p>
+        <div id="acRows" class="dk-list"></div>
+        <div id="acEdit" hidden>
+          <h3 id="acTitle"></h3>
+          <div id="acNewBox">
+            <label for="acName">Name</label>
+            <input id="acName" maxlength="60" autocomplete="off" placeholder="e.g. GCB business account">
+            <label for="acKind">Kind</label>
+            <select id="acKind"><option value="bank">Bank</option><option value="mobile_money">Mobile Money</option><option value="cash">Cash</option></select>
+            <label for="acProv">Provider (optional)</label>
+            <input id="acProv" maxlength="40" autocomplete="off" placeholder="e.g. GCB or MTN">
+            <label for="acLast">Last 4 digits of the account number (optional)</label>
+            <input id="acLast" maxlength="4" inputmode="numeric" autocomplete="off">
+          </div>
+          <div id="acOpenBox">
+            <label for="acOn">Opening date</label>
+            <input id="acOn" type="date">
+            <label for="acBal">Money in it that morning, before any transaction (GH₵)</label>
+            <input id="acBal" type="text" inputmode="decimal" autocomplete="off">
+          </div>
+          <div id="acWhyBox">
+            <label for="acWhy">Reason</label>
+            <input id="acWhy" maxlength="500" autocomplete="off">
+          </div>
+          <p id="acErr" class="dk-lerr" role="alert"></p>
+          <div class="dk-row">
+            <button type="button" id="acYes" class="dk-btn primary"></button>
+            <button type="button" id="acNo" class="dk-btn ghost">Cancel</button>
+          </div>
+        </div>
+        <button type="button" id="acAdd" class="dk-btn dk-wide">Add an account</button>
+        <p id="acMsg" class="dk-msg" role="alert"></p>
+      </div>
+    </section>
+
     <!-- One invoice: the form (new invoice or a draft) or the read-only view -->
     <div id="invV" hidden>
     <!-- Start: paste the estimate -->
@@ -563,7 +673,8 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
           <label><input type="radio" name="pm" value="mobile_money"> Mobile Money</label>
           <label><input type="radio" name="pm" value="cash"> Cash</label>
           <!-- No "Bank transfer" for now (R0, 1 December 2026): TCP's business bank account is not set up yet,
-               so the database refuses bank transfers. It comes back in R1, when the new account is active. -->
+               so the database refuses bank transfers. Since R1 the database allows them once the owner activates
+               a bank money account (Money tab); the option comes back here when that account is in use. -->
         </fieldset>
         <label for="pRef" id="pRefLabel">Reference</label>
         <input id="pRef" autocomplete="off">
@@ -834,6 +945,7 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       <a href="#/" data-tab="home">Home</a>
       <a href="#/invoices" data-tab="invoices">Invoices</a>
       <a href="#/payments" data-tab="payments">Payments</a>
+      <a href="#/money" data-tab="money" id="tabMoney" hidden>Money</a>
       <a href="#/catalogue" data-tab="catalogue">Catalogue</a>
       <a href="#/new" data-tab="new" id="tabNew">New invoice</a>
     </nav>
