@@ -562,6 +562,14 @@ STANDIN = r"""
         C().backups.push({kind: a.p_kind, passed: a.p_passed, happened_at: a.p_happened_at, evidence: a.p_evidence.trim(), request_id: a.p_request_id});
       return webStatus(); }),
     webStatus: () => net("webStatus", () => { staffOnly("owner", "sales", "finance"); return webStatus(); }),
+    // Catalogue publishing, preview test (20261207190000): a test sets
+    // __db.pub to show a release on its way; restore marks it requested.
+    publishState: () => net("publishState", () => { staffOnly("owner", "sales", "finance");
+      return Object.assign({target: "preview", site_url: "https://kandadeken.github.io", connected: false, in_flight: null, last: null}, db.pub || {}); }),
+    restorePublish: () => net("restorePublish", () => { staffOnly("owner");
+      if (!db.pub || !db.pub.in_flight || !db.pub.in_flight.flagged) throw dbErr("Nothing to restore: no publish is waiting past its time limit");
+      db.pub.in_flight.restore_requested = true; db.restored = (db.restored || 0) + 1;
+      return Object.assign({target: "preview", in_flight: null, last: null}, db.pub); }),
     // R1: money (as money_overview, record_expense, record_transfer,
     // record_owner_money, reverse_movement and the owner's account actions).
     moneyOverview: d => net("moneyOverview", () => { staffOnly("owner", "finance"); const day = d || today;
@@ -4221,3 +4229,35 @@ def test_m06_fits_a_phone(browser, width):
         if a.is_visible():
             assert a.bounding_box()["height"] >= 44
     assert not errors
+
+
+# ---- Catalogue publishing, preview test (20261207190000) --------------------
+#   W01  a release on its way to the preview: Home and the Website tab say so;
+#        a flagged timeout warns that publishing is paused and gives the owner
+#        "Restore the previous release" (finance only sees the warning)
+FLAGGED = {"connected": True, "in_flight": {"release_no": 6, "status": "unresolved", "flagged": True, "restore_requested": False,
+           "run_url": "https://github.com/kandadeken/kandadeken.github.io/actions/runs/1",
+           "note": "Not confirmed within 30 minutes: the site may show release 6. Publishing is paused."}}
+
+
+def test_w01_publish_state_and_restore(browser):
+    page, errors = _bo(browser, seed=MIX)
+    page.evaluate("p => { __db.pub = p; }", FLAGGED)
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("#wPubState .dk-flag")
+    assert "Publishing is paused" in page.inner_text("#wPubState")
+    assert "The preview site (kandadeken.github.io) shows release" in page.inner_text("#wLive")
+    assert page.locator("#wPubState a", has_text="See the build").count() == 1
+    page.click("#wRestore")
+    page.wait_for_function("__db.restored === 1")
+    page.wait_for_function("!document.querySelector('#wRestore')")
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_selector("#hWeb:not([hidden])")
+    assert "not confirmed: publishing is paused" in page.inner_text("#hWeb")
+    page2, errors2 = _bo(browser, seed=MIX, staff=TEAM, users=[OWNER, FIN, SALES], who=FIN)
+    page2.evaluate("p => { __db.pub = p; }", FLAGGED)
+    page2.evaluate("location.hash = '#/website'")
+    page2.wait_for_selector("#wPubState .dk-flag")
+    assert page2.locator("#wRestore").count() == 0
+    assert not errors and not errors2
+
