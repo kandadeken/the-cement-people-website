@@ -83,6 +83,9 @@ taken the morning of the opening date, so receipts dated earlier (and
 corrections of them) stay linked but do not count; a refund always counts.
 A receipt goes to the account of its kind that was in use on its date, so
 one entered late after a wallet was replaced lands in the old wallet.
+On a changeover day the whole day goes to the new account, so the procedure
+is: close the old account and activate the new one before that day's first
+receipt.
 Expenses, transfers and owner money are recorded with `record_expense`,
 `record_transfer` and `record_owner_money`, and undone with `reverse_movement`.
 

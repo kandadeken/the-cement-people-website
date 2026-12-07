@@ -2602,6 +2602,12 @@ $("#mCancel").onclick=()=>{if(moneyPending())return;MON.form=null;show("#monForm
 // it already made, or makes it once. So editing after a lost answer can
 // never produce a second expense or transfer.
 const MOP_KEY=()=>"tcp-desk-money-op-"+(ME&&ME.id);
+// A definite "no" from the database: an error carrying a PostgreSQL error code
+// (five letters or digits, e.g. P0001 for a rule, 42501 for a permission).
+// Anything else (no connection, a gateway or proxy page, a time-out, an
+// error with no code) leaves the outcome unknown, so the request stays
+// pending (ChatGPT's second review of PR #54).
+const dbRejected=e=>!!e&&typeof e.code==="string"&&/^[0-9A-Z]{5}$/.test(e.code)&&kind(e)==="refused";
 function moneyPending(){try{return JSON.parse(localStorage.getItem(MOP_KEY())||"null");}catch(e){return null;}}
 function keepMoneyOp(op){try{if(op)localStorage.setItem(MOP_KEY(),JSON.stringify(op));else localStorage.removeItem(MOP_KEY());}catch(e){}}
 function sendMoneyOp(op){
@@ -2635,7 +2641,7 @@ async function settleMoneyOp(){
   try{await sendMoneyOp(op);keepMoneyOp(null);lockMoneyForm(false);
     $("#monMsg").textContent="An earlier save that was unconfirmed is now confirmed as recorded.";return true;}
   catch(e){const k=kind(e);
-    if(k==="refused"){keepMoneyOp(null);lockMoneyForm(false);$("#monMsg").textContent="An earlier unconfirmed save was not recorded: "+String(e&&e.message||e);return true;}
+    if(dbRejected(e)){keepMoneyOp(null);lockMoneyForm(false);$("#monMsg").textContent="An earlier unconfirmed save was not recorded: "+String(e&&e.message||e);return true;}
     if(k==="revoked"||k==="expired")return failed(e,"#monMsg"),false;
     showUnconfirmed(op);return false;}
 }
@@ -2649,9 +2655,9 @@ $("#mSave").onclick=async()=>{
       await showMoney(new URLSearchParams({day:pending.args.p_moved_on}));
       $("#monMsg").textContent="Recorded (checked: once only).";}
     catch(e){const k=kind(e);
-      if(k==="refused"){keepMoneyOp(null);lockMoneyForm(false);MON.form={req:newId()};$("#mErr").textContent="Not recorded: "+String(e&&e.message||e);}
+      if(dbRejected(e)){keepMoneyOp(null);lockMoneyForm(false);MON.form={req:newId()};$("#mErr").textContent="Not recorded: "+String(e&&e.message||e);}
       else if(k==="revoked"||k==="expired")failed(e,"#mErr");
-      else $("#mErr").textContent="Still unconfirmed: no connection. Try again when you have signal; it is never recorded twice.";}
+      else $("#mErr").textContent="Still unconfirmed: no clear answer came back. Try again in a moment; it is never recorded twice.";}
     finally{busy(b,false);b.textContent=moneyPending()?"Check and finish":"Record it";}
     return;}
   const k=moneyKind(),amt=num($("#mAmt").value),day=$("#mDate").value,note=$("#mNote").value.trim(),ref=$("#mRef").value.trim();
@@ -2684,7 +2690,7 @@ $("#mSave").onclick=async()=>{
   }catch(e){
     const kd=kind(e);
     // A clear refusal: nothing was saved, so the next try is a new request.
-    if(kd==="refused"){keepMoneyOp(null);MON.form.req=newId();failed(e,"#mErr");}
+    if(dbRejected(e)){keepMoneyOp(null);MON.form.req=newId();failed(e,"#mErr");}
     // Signed out: the request stays on the phone and is settled after signing in.
     else if(kd==="revoked"||kd==="expired")failed(e,"#mErr");
     // No answer: it may be saved. Lock the details; settle before anything new.

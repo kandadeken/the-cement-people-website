@@ -273,6 +273,9 @@ STANDIN = r"""
     const out = fn(); persist();
     // The database did the work, but the answer was lost on the way back.
     if (db.dropReply > 0) { db.dropReply--; throw new TypeError("Failed to fetch"); }
+    // The database did the work, but a gateway or proxy answered instead:
+    // an error with no database error code (PR #54, second review).
+    if (db.gatewayReply > 0) { db.gatewayReply--; throw Object.assign(new Error("502 Bad Gateway"), {status: 502}); }
     return JSON.parse(JSON.stringify(out === undefined ? null : out));
   };
   const me = () => db.session && db.staff.find(s => s.user_id === db.session.id && s.active);
@@ -4108,6 +4111,41 @@ def test_m03b_unconfirmed_save_settled_after_reopening(browser):
     assert page.evaluate("__db.money.movements.length") == 1
     assert "GH₵975.00" in _card(page, "Depot cash box")
     assert not page.locator("#monForm").is_visible()
+    assert not errors
+
+
+def test_m03c_gateway_error_keeps_the_save_pending(browser):
+    # A gateway answers instead of the database, after the database saved
+    # the entry: not a database refusal (no error code), so the request stays
+    # pending and is settled once; editing can never make a second one.
+    page, errors = _money(browser, FIN)
+    page.click("#monAdd")
+    page.select_option("#mCat", label="Utilities")
+    page.fill("#mAmt", "40")
+    page.evaluate("__db.gatewayReply = 1")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.startsWith('Save unconfirmed')")
+    assert page.evaluate("__db.money.movements.length") == 1
+    assert page.locator("#mAmt").is_disabled()
+    page.evaluate("__db.gatewayReply = 1")                      # and again on the check
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.startsWith('Still unconfirmed')")
+    assert page.locator("#mAmt").is_disabled() and page.inner_text("#mSave") == "Check and finish"
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
+    assert page.evaluate("__db.money.movements.length") == 1
+    assert page.evaluate("new Set(__db.money.movements.map(m => m.request_id)).size") == 1
+    # A real refusal from the database (an error code) does release it.
+    page.click("#monAdd")
+    page.select_option("#mCat", label="Other")
+    page.fill("#mAmt", "5")
+    page.evaluate("""() => { TCPDeskApi.recordExpense = a => Promise.reject(Object.assign(
+        new Error('Add a note saying what the "Other" expense was for'), {code: 'P0001'})); }""")
+    page.fill("#mNote", "x")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.includes('Add a note')")
+    assert not page.locator("#mAmt").is_disabled() and page.inner_text("#mSave") == "Record it"
+    assert page.evaluate("localStorage.getItem('tcp-desk-money-op-' + %s)" % json.dumps(FIN["id"])) is None
     assert not errors
 
 

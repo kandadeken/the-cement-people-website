@@ -540,6 +540,7 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       <div id="monAccts" class="dk-card" hidden>
         <h2>Accounts</h2>
         <p class="dk-help">Only the owner sees this. Every change is kept in the audit log.</p>
+        <p class="dk-help">Replacing an account (a new MoMo wallet, say): close the old one and activate the new one <b>before that day's first receipt</b>. The whole changeover day goes to the new account; receipts from earlier days stay with the old one.</p>
         <div id="acRows" class="dk-list"></div>
         <div id="acEdit" hidden>
           <h3 id="acTitle"></h3>
