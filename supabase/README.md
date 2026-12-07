@@ -82,11 +82,46 @@ payments. Statuses are draft, unpaid, part paid, paid, overdue and cancelled.
 | Corrections and refunds | ✓ | – | ✓ | – | – |
 | Cancel invoices, merge customers, change prices | ✓ | – | – | – | – |
 | Read the audit log and staff list | ✓ | – | – | – | – |
-| Read the public price list (`public_catalogue`) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Issue a credit note | ✓ | – | ✓ | – | – |
+| Cancel a credit note | ✓ | – | – | – | – |
+| Add notes to an invoice; read and search notes | ✓ | ✓ | ✓ | – | – |
+| Catalogue: draft changes, publish and bring back releases, price history | ✓ | – | – | – | – |
+| Site notice; switching credit notes on or off | ✓ | – | – | – | – |
+| Record a backup event from the screen; read backup status on Home | ✓ | – | – | – | – |
+| Add staff, change a role, switch staff off | owner only, outside the app (see below) | – | – | – | – |
+| Read the public price list (`public_catalogue`) and the site notice | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+The credit-note rows were approved by Daniel on 6 Dec 2026 (Checkpoint 8):
+sales can flag a billing mistake for the owner or finance to handle, and only
+the owner reverses an issued credit note.
 
 These rules sit inside the database (row-level security and checks at the top
 of each function), so they hold whatever app or screen is used. For now Daniel
 is the only staff member, as owner.
+
+Two safeguards sit on the tables themselves, so they hold even for a change
+made straight in the database (Checkpoint 8):
+
+- An invoice that still holds money, or has an active credit note, cannot be
+  cancelled. Refund or correct the money, or cancel the credit note, first.
+- Anything a new migration creates (table, sequence, function) gives nothing
+  to the public or to signed-in users until the migration grants it. Every new
+  table must switch on row-level security and grant exactly what it needs;
+  database test 42 fails otherwise.
+
+### Changing staff (written procedure)
+
+There is no screen for staff yet, so staff changes are made by the owner in
+the Supabase SQL editor. The audit log records the change itself but cannot
+say who made it or why, so each change follows these steps:
+
+1. Write a line in the "Staff changes" log first (kept by Daniel, not in this
+   public repository): the date, who is making the change, whose access
+   changes, what changes (added, new role, switched off) and why.
+2. Make the change in the SQL editor: add a row to `public.staff`, change its
+   `role`, or set `active = false`. Staff are never deleted, only switched off.
+3. Check it: the person signs in (or is refused) as expected, and the audit
+   log shows the change.
 
 ## The tests
 
@@ -124,6 +159,7 @@ folder (`.github/workflows/database-tests.yml`).
 | `34_backup_scripts` | `backup/make-copy.sh` and `backup/check-copy.sh` end to end: a copy restores and passes every check with no secrets or phone numbers copied; a super-admin login stops it; a write during the copy is in neither the copy nor its figures; password hashes are never copied (only counted); an ended snapshot, a migration during the copy, an unknown role or an administrator account all stop it; damaged copies (missing, empty or changed files; a login removed or changed; an identity unlinked; a staff role altered) never pass |
 | `35_backups_removal` | The prepared removal of the backups migration puts the structure, functions and rights back exactly |
 | `36_service_role_hardening` | Supabase's `service_role` has no right at all on any TCP table, view or sequence, and none on tables a future migration creates; signed in as it, emptying, reading or deleting invoices, payments, lines, customers or staff is refused; every TCP table has a guard against emptying that stops even the owner (a restore's replica mode still passes); nobody else's rights moved; the prepared removal works |
+| `42_c8_cancel_guard_and_defaults` | Checkpoint 8: an invoice holding money or with an active credit note can't be cancelled even by a change made straight in the database, and can be once refunded or the credit note cancelled; drafts can still be discarded; a new table, sequence or function in either TCP schema gives nothing to the public or signed-in users; every table in public has row security, tcp_private gives them nothing, no TCP table or view can be written by them, every view except the public price list runs as the person asking, and the public runs only the site notice; the prepared removal and re-applying |
 | `10_concurrency` | 20 invoices issued at the same moment get 0001 to 0020 with no gaps or repeats; two payments, two refunds or two corrections racing each other can never overpay or double up |
 
 The race tests were themselves checked: with the payment lock removed,
