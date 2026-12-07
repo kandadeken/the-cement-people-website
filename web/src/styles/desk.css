@@ -284,3 +284,24 @@ mark{background:var(--y-tint);color:inherit;padding:0 1px}
 .dk-pv-item small{display:block;color:var(--mute);font-size:12px}
 .dk-pv-item b{white-space:nowrap}
 .dk-pv-item.off{opacity:.6}
+
+/* R1 (7 Dec 2026): Money tab. One card per account with its book balance at
+   the end of the chosen day; a card turns red-edged below zero (a warning,
+   never a block). Uses the same colours as the Home figures. */
+.dk-monday{align-items:center}
+.dk-monday input{flex:1;min-width:0}
+.dk-monpos{display:grid;grid-template-columns:1fr;gap:8px;margin:10px 0}
+@media (min-width:600px){.dk-monpos{grid-template-columns:1fr 1fr}}
+.dk-mon{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid var(--line);border-left:5px solid var(--y);border-radius:4px}
+.dk-mon.warn{border-left-color:#b3261e}
+.dk-mon-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.dk-mon-top b{font-size:15px}
+.dk-mon-top b small{color:var(--mute);font-weight:600}
+.dk-mon-bal{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums}
+.dk-mon.warn .dk-mon-bal{color:#b3261e}
+.dk-mon small{color:var(--mute);font-size:13px;line-height:1.4}
+.dk-mon small.dk-mon-warn{color:#b3261e;font-weight:700}
+#monRows .dk-led-bot .dk-btn,#acRows .dk-btn{min-height:36px;padding:0 10px;font-size:13px}
+/* The owner's account list: the action buttons stay together on one line. */
+#acRows .dk-led-bot{flex-wrap:wrap;align-items:center}
+#acRows .dk-led-bot .dk-row{margin-top:0;gap:6px;flex-wrap:nowrap}

@@ -20,11 +20,10 @@
 
 -- ------------------------------------------------ the records (as sales)
 -- Five invoices of GH₵1,100 each (10 bags of product 3 at GH₵110).
--- R0 (20261201200000) refuses bank transfers until TCP has a business bank
--- account. This test needs bank receipts, so it switches on what R1 will
--- provide (an active bank account). Only in this throwaway test database.
-create or replace function tcp_private.bank_receipts_allowed() returns boolean
-  language sql stable set search_path = '' as $$ select true $$;
+-- Bank receipts need an active bank account (R0, then R1's money
+-- accounts). This test needs bank receipts, so it opens a test bank account.
+-- Only in this throwaway test database.
+select tcp_test.open_test_bank() \gset
 
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';  -- sales
 set role authenticated;

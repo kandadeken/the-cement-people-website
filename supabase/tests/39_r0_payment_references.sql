@@ -6,6 +6,7 @@
 --      carries it.
 --   C. No new bank-transfer payment or bank refund while no business bank
 --      account is active; correcting an old bank receipt still works.
+--      (Since R1 an active bank money account is what allows them.)
 --   D. The rule is in the database: it holds whichever function writes.
 --   E. Nobody can call the new helper functions directly.
 \set QUIET on
@@ -87,10 +88,9 @@ set role authenticated;
 select tcp_test.fails(format($$select public.record_payment(%s, 100, 'bank_transfer', 'GCB-1')$$, :inv),
                       'business bank account is not set up');
 reset role;
--- An OLD bank receipt, from before (made with the switch on, as R1 will do
--- when the new account is active), then the switch off again.
-create or replace function tcp_private.bank_receipts_allowed() returns boolean
-  language sql stable set search_path = '' as $$ select true $$;
+-- OLD bank receipts: made while a (test) bank account is active, which since
+-- R1 is what allows bank receipts; then that account is closed again.
+select tcp_test.open_test_bank() \gset
 set request.jwt.claim.sub = :sales;
 set role authenticated;
 select (public.record_payment(:inv, 400, 'bank_transfer', 'GCB-OLD-1')).id as b1 \gset
@@ -100,8 +100,7 @@ select tcp_test.fails(format($$select public.record_payment(%s, 50, 'bank_transf
 select tcp_test.ok((public.record_payment(:inv, 50, 'mobile_money', 'GCB-OLD-1')).id is not null,
                    'B: the same text on a different method is a different reference');
 reset role;
-create or replace function tcp_private.bank_receipts_allowed() returns boolean
-  language sql stable set search_path = '' as $$ select false $$;
+select tcp_test.close_test_bank();
 set request.jwt.claim.sub = :finance;
 set role authenticated;
 select tcp_test.fails(format($$select public.refund_payment(%s, 50, 'bank_transfer', 'Two bags back', 'GCB-R1')$$, :b1),
