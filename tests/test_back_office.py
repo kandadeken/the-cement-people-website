@@ -3986,11 +3986,11 @@ def test_k10_catalogue_screens_fit_a_phone(browser, width):
     for sel in ["#bulkSave", "#bulkNo", ".dk-prod >> nth=0"]:
         assert page.locator(sel).bounding_box()["height"] >= 44, sel
     page.evaluate("location.hash = '#/website'"); page.wait_for_selector("#nEdit:not([hidden])"); assert fits()
-    # Six tabs for the owner since R1 (Money): all on one row, each tappable.
+    # Five tabs (R1's Money sits inside Payments): one row, each tappable.
     tabs = page.locator("#tabs a:visible")
-    assert tabs.count() == 6
+    assert tabs.count() == 5
     tops = set()
-    for i in range(6):
+    for i in range(5):
         box = tabs.nth(i).bounding_box()
         assert box["height"] >= 44
         tops.add(round(box["y"]))
@@ -3999,7 +3999,8 @@ def test_k10_catalogue_screens_fit_a_phone(browser, width):
 
 
 # ---- R1: Money tab (TCP R1 Money Accounts - Design Review, 7 Dec 2026) -------
-#   M01  the Money tab is for finance and the owner; sales never see it
+#   M01  Money (a switch inside Payments) is for finance and the owner;
+#        sales never see it, and the tab bar keeps five tabs
 #   M02  balances per account from the receipts; an expense (Other needs a
 #        note) lowers the cash box, recorded once
 #   M03  a dropped answer: the retry carries the same request, recorded once
@@ -4018,14 +4019,21 @@ def _card(page, name):
     return page.locator("#monPos .dk-mon", has_text=name).inner_text()
 
 
-def test_m01_money_tab_for_finance_and_owner_only(browser):
+def test_m01_money_for_finance_and_owner_only(browser):
     page, errors = _money(browser, SALES)
     page.wait_for_function("location.hash === '#/'")
-    assert not page.locator("#tabMoney").is_visible()
     assert not page.locator("#monV").is_visible()
     assert "moneyOverview" not in page.evaluate("__db.calls")
+    page.evaluate("location.hash = '#/payments'")
+    page.wait_for_selector("#ledV:not([hidden])")
+    assert not page.locator("#ledV .dk-moneyswitch").is_visible()
     page2, errors2 = _money(browser, FIN)
-    assert page2.locator("#tabMoney").is_visible()
+    assert page2.locator("#tabs a.on").inner_text() == "Payments"     # Money lives under Payments
+    assert page2.locator("#tabs a:visible").count() == 4             # finance: no New invoice
+    page2.click("#monV .dk-chips a >> text=Receipts")
+    page2.wait_for_selector("#ledV:not([hidden])")
+    page2.click("#ledV .dk-moneyswitch a >> text=Money")
+    page2.wait_for_selector("#monV:not([hidden]) #monPos .dk-mon")
     assert not errors and not errors2
 
 
@@ -4135,7 +4143,7 @@ def test_m06_fits_a_phone(browser, width):
     page.click("#monAdd")
     page.wait_for_timeout(300)
     assert page.evaluate("document.documentElement.scrollWidth") <= width
-    # Six tabs: none cut off or spilling past its own box.
+    # The tab bar: no tab cut off or spilling past its own box.
     assert page.evaluate("""[...document.querySelectorAll('#tabs a')].filter(a => !a.hidden && (a.scrollWidth > a.clientWidth + 1
       || a.getBoundingClientRect().left < 0 || a.getBoundingClientRect().right > innerWidth)).length""") == 0
     for a in page.locator("#tabs a").all():

@@ -259,8 +259,9 @@ async function enter(){
   // Finance sees Home and the invoices, read-only (spec section 7): no New
   // invoice tab. The database refuses them saving or issuing anyway.
   ["#tabNew","#hNew","#newBtn2"].forEach(s=>show(s,canEdit()));
-  // R1: the Money tab is for finance and the owner (sales record receipts only).
-  show("#tabMoney",canMoney());
+  // R1: Money (inside Payments) is for finance and the owner; sales record
+  // receipts only, so they never see the switch.
+  document.querySelectorAll(".dk-moneyswitch").forEach(e=>e.hidden=!canMoney());
   try{PRODUCTS=await api.products()||[];if(!PRODUCTS.length)await stillStaff();}
   catch(err){const k=kind(err);if(k==="revoked")return revoke("Your access has ended. Ask the owner if this is a mistake.");if(k==="expired")return expire();}
   fillAdd();screen("tool");restore();
@@ -2480,9 +2481,9 @@ const isDay=d=>/^\d{4}-\d{2}-\d{2}$/.test(d||"");
 const acct=id=>((MON.data&&MON.data.accounts)||[]).find(a=>+a.id===+id)||{name:"Account "+id};
 const activeAccts=()=>((MON.data&&MON.data.accounts)||[]).filter(a=>a.status==="active");
 const sm=v=>smoney(toP(v));
-// Opens the Money tab on a day (today when none or not a real past day).
+// Opens Money (Payments → Money) on a day (today when none or not a real past day).
 async function showMoney(params){
-  view("#monV","money");
+  view("#monV","payments");
   const max=(MON.data&&MON.data.today)||today();
   let day=params.get("day");if(!isDay(day)||day>max)day=max;
   MON.day=day;const my=++MON.seq;

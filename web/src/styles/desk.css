@@ -302,13 +302,6 @@ mark{background:var(--y-tint);color:inherit;padding:0 1px}
 .dk-mon small{color:var(--mute);font-size:13px;line-height:1.4}
 .dk-mon small.dk-mon-warn{color:#b3261e;font-weight:700}
 #monRows .dk-led-bot .dk-btn,#acRows .dk-btn{min-height:36px;padding:0 10px;font-size:13px}
-/* Six tabs (owner and finance, since R1's Money tab): let each tab shrink
-   below its word's width and use slightly smaller text on narrow phones, so
-   all six share one row with no tab cut off. Still at least 44px tall. */
-.dk-tabs a{min-width:0}
-@media (max-width:480px){.dk-tabs:has(#tabMoney:not([hidden])){padding-left:4px;padding-right:4px}
-  .dk-tabs:has(#tabMoney:not([hidden])) a{flex:1 1 auto;margin:0 1px;padding:0 3px;font-size:12.5px}}
-@media (max-width:380px){.dk-tabs:has(#tabMoney:not([hidden])) a{font-size:11.5px;padding:0 2px}}
 /* The owner's account list: the action buttons stay together on one line. */
 #acRows .dk-led-bot{flex-wrap:wrap;align-items:center}
 #acRows .dk-led-bot .dk-row{margin-top:0;gap:6px;flex-wrap:nowrap}

@@ -17,7 +17,8 @@
      #/new             A new invoice (the phase 1 desk, unchanged)
      #/money           R1: each money account's book balance on a day, the
                        day's entries, recording expenses, transfers and
-                       owner money (finance and owner; accounts: owner)
+                       owner money (finance and owner; accounts: owner).
+                       Reached from Payments ("Receipts | Money")
 
    WHERE THE RULES LIVE
    Every rule (who may do what, numbering, totals, what can change) is in
@@ -224,6 +225,12 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
          period's totals (design: "The Payments tab") -->
     <section id="ledV" class="dk-card" hidden>
       <h2>Payments</h2>
+      <!-- R1: finance and the owner switch between receipts and Money here
+           (like Products | Website in Catalogue), so the tab bar keeps five tabs. -->
+      <div class="dk-chips dk-moneyswitch" role="group" aria-label="Payments" hidden>
+        <a class="on" href="#/payments">Receipts</a>
+        <a href="#/money">Money</a>
+      </div>
       <div id="periods" class="dk-chips" role="group" aria-label="Period">
         <button type="button" data-period="today">Today</button>
         <button type="button" data-period="week">This week</button>
@@ -462,7 +469,11 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
          Design: "TCP R1 Money Accounts - Design Review". -->
     <section id="monV" hidden>
       <div class="dk-card">
-        <h2>Money</h2>
+        <h2>Payments</h2>
+        <div class="dk-chips" role="group" aria-label="Payments">
+          <a href="#/payments">Receipts</a>
+          <a class="on" href="#/money">Money</a>
+        </div>
         <div class="dk-row dk-monday">
           <label for="monDay" class="sr">Day</label>
           <input id="monDay" type="date">
@@ -945,7 +956,6 @@ const deskJson = JSON.stringify(deskData).replace(/</g, "\\u003c");
       <a href="#/" data-tab="home">Home</a>
       <a href="#/invoices" data-tab="invoices">Invoices</a>
       <a href="#/payments" data-tab="payments">Payments</a>
-      <a href="#/money" data-tab="money" id="tabMoney" hidden>Money</a>
       <a href="#/catalogue" data-tab="catalogue">Catalogue</a>
       <a href="#/new" data-tab="new" id="tabNew">New invoice</a>
     </nav>
