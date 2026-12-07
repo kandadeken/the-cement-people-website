@@ -4003,7 +4003,8 @@ def test_k10_catalogue_screens_fit_a_phone(browser, width):
 #        sales never see it, and the tab bar keeps five tabs
 #   M02  balances per account from the receipts; an expense (Other needs a
 #        note) lowers the cash box, recorded once
-#   M03  a dropped answer: the retry carries the same request, recorded once
+#   M03  a lost answer: "Save unconfirmed", details locked, the same request
+#        settled before anything new (also after reopening the page)
 #   M04  a transfer that takes the cash box below zero is recorded with a
 #        warning (never refused); reversing it undoes both sides
 #   M05  owner only: owner money and the accounts (add, then activate)
@@ -4062,19 +4063,51 @@ def test_m02_balances_and_an_expense(browser):
     assert not errors
 
 
-def test_m03_dropped_reply_records_once(browser):
+def test_m03_lost_answer_is_unconfirmed_until_settled(browser):
+    # ChatGPT's review of PR #54: after a lost answer the entry may already be
+    # saved. The form says so, locks the details (an edit would otherwise go
+    # out as a new request and record a second expense), and settles the same
+    # request before anything else can be recorded.
     page, errors = _money(browser, FIN)
     page.click("#monAdd")
     page.select_option("#mCat", label="Fuel")
     page.fill("#mAmt", "120")
     page.evaluate("__db.dropReply = 1")
     page.click("#mSave")
-    page.wait_for_function("document.querySelector('#mErr').textContent.includes('no connection')")
+    page.wait_for_function("document.querySelector('#mErr').textContent.startsWith('Save unconfirmed')")
     assert page.evaluate("__db.money.movements.length") == 1   # the database did record it
-    page.click("#mSave")                                        # the retry: same request
+    assert page.locator("#mAmt").is_disabled() and page.locator("#mCat").is_disabled()
+    assert page.inner_text("#mSave") == "Check and finish"
+    assert not page.locator("#mCancel").is_visible() and not page.locator("#monAdd").is_visible()
+    page.evaluate("__db.offline = true")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.startsWith('Still unconfirmed')")
+    page.evaluate("__db.offline = false")
+    page.click("#mSave")                                        # the same request, settled
     page.wait_for_function("document.querySelector('#monMsg').textContent.startsWith('Recorded')")
     assert page.evaluate("__db.money.movements.length") == 1
     assert "GH₵930.00" in _card(page, "Depot cash box")
+    # Free again: a new entry is a new request.
+    page.click("#monAdd")
+    assert not page.locator("#mAmt").is_disabled() and page.inner_text("#mSave") == "Record it"
+    assert not errors
+
+
+def test_m03b_unconfirmed_save_settled_after_reopening(browser):
+    # The answer is lost and the page is closed: on reopening, the same
+    # request is settled before anything else, and recorded once.
+    page, errors = _money(browser, FIN)
+    page.click("#monAdd")
+    page.select_option("#mCat", label="Transport")
+    page.fill("#mAmt", "75")
+    page.evaluate("__db.dropReply = 1")
+    page.click("#mSave")
+    page.wait_for_function("document.querySelector('#mErr').textContent.startsWith('Save unconfirmed')")
+    page.reload(wait_until="load")
+    page.wait_for_function("document.querySelector('#monMsg').textContent.includes('now confirmed as recorded')")
+    assert page.evaluate("__db.money.movements.length") == 1
+    assert "GH₵975.00" in _card(page, "Depot cash box")
+    assert not page.locator("#monForm").is_visible()
     assert not errors
 
 

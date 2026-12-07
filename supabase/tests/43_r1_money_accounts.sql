@@ -374,7 +374,7 @@ select tcp_test.ok(not has_function_privilege('anon', f, 'execute'), format('I: 
                     'public.add_expense_category(text, boolean)']) f;
 select tcp_test.ok(not has_function_privilege(r, f, 'execute'), format('I: %s cannot run %s', r, f))
   from unnest(array['anon', 'authenticated', 'service_role']) r,
-       unnest(array['tcp_private.money_entries()', 'tcp_private.account_for_new_payment(text, text, bigint)',
+       unnest(array['tcp_private.money_entries()', 'tcp_private.account_for_new_payment(text, text, bigint, date)',
                     'tcp_private.link_payment_account()', 'tcp_private.movement_account(bigint, date)',
                     'tcp_private.repeat_movement(uuid, text)', 'tcp_private.guard_money_accounts()']) f;
 -- Every new table records every change in the audit log.
@@ -404,4 +404,62 @@ select public.money_overview(current_date - 2) as ov2 \gset
 select tcp_test.ok((select count(*) from jsonb_array_elements(:'ov2'::jsonb -> 'rows') r
                      where (r ->> 'id')::bigint = :late and (r ->> 'counted')::boolean = false) = 1,
                    'I: on its day, the pre-opening payment is shown as not counted');
+reset role;
+
+-- ------------------------------------------------ J. a wallet is replaced
+-- (ChatGPT's review of PR #54.) The MTN wallet (opened 10 days ago) closes
+-- today and a new wallet opens today. A receipt entered late goes to the
+-- wallet that was in use on the day it was paid, not to whichever is active
+-- now; and it counts in that wallet's balance.
+--   J1. paid yesterday, entered today: the old wallet, counted there
+--   J2. paid today: the new wallet
+--   J3. paid before the old wallet opened: the old wallet (opened next
+--       after that date: its opening count holds the money), not counted
+--   J4. a refund (always dated today): from the new wallet
+--   J5. a MoMo reference live on the old wallet can't be reused there late,
+--       but the same text is a different reference on the new wallet
+--   J6. once the old wallet is closed, a payment dated today never lands in it
+set request.jwt.claim.sub = :owner;
+set role authenticated;
+select public.close_money_account(:momo, 'Test: wallet replaced') \gset
+select (public.add_money_account('New MoMo wallet', 'mobile_money', 'MTN', '7788')).id as momo2 \gset
+select public.activate_money_account(:momo2, current_date, 0) \gset
+reset role;
+set request.jwt.claim.sub = :sales;
+set role authenticated;
+select (public.record_payment(:inv, 60, 'mobile_money', 'MPJ-1', current_date - 1)).id as j1 \gset
+select (public.record_payment(:inv, 70, 'mobile_money', 'MPJ-2')).id as j2 \gset
+select (public.record_payment(:inv, 80, 'mobile_money', 'MPJ-3', current_date - 20)).id as j3 \gset
+select tcp_test.fails(format($$select public.record_payment(%s, 5, 'mobile_money', 'mpa-1', current_date - 1)$$, :inv),
+                      'already on receipt');
+select tcp_test.ok((public.record_payment(:inv, 5, 'mobile_money', 'MPA-1')).id is not null,
+                   'J5: the same text on the new wallet is a different reference');
+reset role;
+set request.jwt.claim.sub = :finance;
+set role authenticated;
+select (public.refund_payment(:j1, 10, 'mobile_money', 'Part returned', 'RF-J')).id as j4 \gset
+reset role;
+select tcp_test.ok((select account_id from public.payment_accounts where payment_id = :j1) = :momo,
+                   'J1: a receipt paid yesterday, entered today, goes to the wallet in use yesterday');
+select tcp_test.ok((select account_id from public.payment_accounts where payment_id = :j2) = :momo2,
+                   'J2: a receipt paid today goes to the new wallet');
+select tcp_test.ok((select account_id from public.payment_accounts where payment_id = :j3) = :momo,
+                   'J3: a receipt from before any opening goes to the wallet opened next after it');
+select tcp_test.ok((select account_id from public.payment_accounts where payment_id = :j4) = :momo2,
+                   'J4: a refund today comes from the new wallet');
+set request.jwt.claim.sub = :finance;
+set role authenticated;
+select tcp_test.ok((select money_in from public.account_position(current_date - 1) where account_id = :momo) = 60,
+                   'J1: ... and counts in the old wallet on that day');
+select tcp_test.ok((select book_balance from public.account_position(current_date) where account_id = :momo2) = 70 + 5 - 10,
+                   'J2/J4: the new wallet holds today''s receipts less the refund');
+select tcp_test.ok((select book_balance from public.account_position(current_date - 20) where account_id = :momo) is null,
+                   'J3: before the old wallet opened it has no balance, so J3 is history only');
+reset role;
+-- J6: the new wallet closes too; a MoMo payment dated today has nowhere to go.
+set request.jwt.claim.sub = :owner;
+set role authenticated;
+select public.close_money_account(:momo2, 'Test: no wallet in use') \gset
+select tcp_test.fails(format($$select public.record_payment(%s, 5, 'mobile_money', 'MPJ-6')$$, :inv),
+                      'no active Mobile Money account');
 reset role;

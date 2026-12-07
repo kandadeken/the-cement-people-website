@@ -2495,6 +2495,11 @@ async function showMoney(params){
   if(my!==MON.seq)return;
   MON.data=d;$("#monDay").max=d.today;
   renderMoney();
+  // An unconfirmed save from before: settle it first, then show the day again.
+  if(moneyPending()&&await settleMoneyOp()&&my===MON.seq){
+    const msg=$("#monMsg").textContent;
+    try{MON.data=await api.moneyOverview(day);renderMoney();}catch(e){}
+    $("#monMsg").textContent=msg;}
 }
 function renderMoney(){
   const d=MON.data,isToday=d.day===d.today;
@@ -2572,6 +2577,8 @@ function moneyFormShape(){
 }
 $("#monAdd").onclick=()=>{
   if(!MON.data)return;
+  const op=moneyPending();if(op){showUnconfirmed(op);return;}
+  lockMoneyForm(false);
   MON.form={req:newId()};
   document.querySelectorAll('#monForm label.own').forEach(l=>l.hidden=!isOwner());
   document.querySelector('input[name="mk"][value="expense"]').checked=true;
@@ -2584,9 +2591,69 @@ $("#monAdd").onclick=()=>{
 };
 document.querySelectorAll('input[name="mk"]').forEach(r=>r.onchange=moneyFormShape);
 ["#mAcct","#mCat"].forEach(s=>$(s).onchange=moneyFormShape);
-$("#mCancel").onclick=()=>{MON.form=null;show("#monForm",false);};
+$("#mCancel").onclick=()=>{if(moneyPending())return;MON.form=null;show("#monForm",false);};
+
+// ---- A save whose answer never came back ------------------------------------
+// (ChatGPT's review of PR #54.) When the connection drops after "Record it",
+// the database may already have saved the entry. The form then says "Save
+// unconfirmed", locks the details and keeps the exact request (same request
+// id, same details) on this phone. Nothing else can be recorded until that
+// request is settled by sending it again: the database answers with the entry
+// it already made, or makes it once. So editing after a lost answer can
+// never produce a second expense or transfer.
+const MOP_KEY=()=>"tcp-desk-money-op-"+(ME&&ME.id);
+function moneyPending(){try{return JSON.parse(localStorage.getItem(MOP_KEY())||"null");}catch(e){return null;}}
+function keepMoneyOp(op){try{if(op)localStorage.setItem(MOP_KEY(),JSON.stringify(op));else localStorage.removeItem(MOP_KEY());}catch(e){}}
+function sendMoneyOp(op){
+  if(op.call==="expense")return api.recordExpense(op.args);
+  if(op.call==="transfer")return api.recordTransfer(op.args);
+  return api.recordOwnerMoney(op.args);
+}
+// Shows the form with the pending request's details, locked.
+function showUnconfirmed(op){
+  const a=op.args;
+  document.querySelectorAll('#monForm label.own').forEach(l=>l.hidden=!isOwner());
+  const k=op.call==="owner"?(a.p_direction==="in"?"owner_in":"owner_out"):op.call;
+  document.querySelector(`input[name="mk"][value="${k}"]`).checked=true;
+  fillAcctSelect("#mAcct");$("#mAcct").value=String(op.call==="transfer"?a.p_from_account:a.p_account_id);
+  $("#mCat").innerHTML=((MON.data&&MON.data.categories)||[]).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  if(a.p_category_id)$("#mCat").value=String(a.p_category_id);
+  moneyFormShape();
+  if(op.call==="transfer")$("#mTo").value=String(a.p_to_account);
+  $("#mAmt").value=String(a.p_amount);$("#mDate").value=a.p_moved_on;$("#mNote").value=a.p_note||"";$("#mRef").value=a.p_reference||"";
+  lockMoneyForm(true);show("#monForm",true);
+  $("#mErr").textContent="Save unconfirmed: the connection dropped before the answer came back, so this may already be recorded. Tap “Check and finish” when you have signal: it is never recorded twice.";
+}
+function lockMoneyForm(on){
+  document.querySelectorAll('#monForm input, #monForm select, #monForm textarea').forEach(e=>e.disabled=on);
+  $("#mSave").textContent=on?"Check and finish":"Record it";show("#mCancel",!on);
+  show("#monAdd",!on&&activeAccts().length>0);
+}
+// After loading a day: settle a pending request first (sent again, unchanged).
+async function settleMoneyOp(){
+  const op=moneyPending();if(!op)return false;
+  try{await sendMoneyOp(op);keepMoneyOp(null);lockMoneyForm(false);
+    $("#monMsg").textContent="An earlier save that was unconfirmed is now confirmed as recorded.";return true;}
+  catch(e){const k=kind(e);
+    if(k==="refused"){keepMoneyOp(null);lockMoneyForm(false);$("#monMsg").textContent="An earlier unconfirmed save was not recorded: "+String(e&&e.message||e);return true;}
+    if(k==="revoked"||k==="expired")return failed(e,"#monMsg"),false;
+    showUnconfirmed(op);return false;}
+}
 $("#mSave").onclick=async()=>{
-  if(!MON.form)return;
+  if(!MON.form&&!moneyPending())return;
+  const b=$("#mSave");
+  // Finishing an unconfirmed save: the same request again, nothing else.
+  const pending=moneyPending();
+  if(pending){busy(b,true,"Checking…");
+    try{await sendMoneyOp(pending);keepMoneyOp(null);lockMoneyForm(false);MON.form=null;show("#monForm",false);
+      await showMoney(new URLSearchParams({day:pending.args.p_moved_on}));
+      $("#monMsg").textContent="Recorded (checked: once only).";}
+    catch(e){const k=kind(e);
+      if(k==="refused"){keepMoneyOp(null);lockMoneyForm(false);MON.form={req:newId()};$("#mErr").textContent="Not recorded: "+String(e&&e.message||e);}
+      else if(k==="revoked"||k==="expired")failed(e,"#mErr");
+      else $("#mErr").textContent="Still unconfirmed: no connection. Try again when you have signal; it is never recorded twice.";}
+    finally{busy(b,false);b.textContent=moneyPending()?"Check and finish":"Record it";}
+    return;}
   const k=moneyKind(),amt=num($("#mAmt").value),day=$("#mDate").value,note=$("#mNote").value.trim(),ref=$("#mRef").value.trim();
   const from=+$("#mAcct").value,to=+$("#mTo").value,cat=((MON.data.categories)||[]).find(c=>+c.id===+$("#mCat").value);
   const err=t=>{$("#mErr").textContent=t;};
@@ -2598,12 +2665,16 @@ $("#mSave").onclick=async()=>{
   if(k==="expense"&&!cat)return err("Choose the expense category.");
   if(k==="expense"&&cat.needs_note&&!note)return err(`Add a note saying what the "${cat.name}" expense was for.`);
   err("");
-  const b=$("#mSave");busy(b,true,"Recording…");
+  const req=MON.form.req;
+  const op=k==="expense"?{call:"expense",args:{p_account_id:from,p_category_id:cat.id,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req}}
+    :k==="transfer"?{call:"transfer",args:{p_from_account:from,p_to_account:to,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req}}
+    :{call:"owner",args:{p_account_id:from,p_direction:k==="owner_in"?"in":"out",p_amount:amt,p_moved_on:day,p_note:note||null,p_request_id:req}};
+  // Kept on the phone before it is sent: if the answer is lost (or the page
+  // closes), the same request is settled before anything new.
+  keepMoneyOp(op);
+  busy(b,true,"Recording…");
   try{
-    const req=MON.form.req;
-    if(k==="expense")await api.recordExpense({p_account_id:from,p_category_id:cat.id,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req});
-    else if(k==="transfer")await api.recordTransfer({p_from_account:from,p_to_account:to,p_amount:amt,p_moved_on:day,p_note:note||null,p_reference:ref||null,p_request_id:req});
-    else await api.recordOwnerMoney({p_account_id:from,p_direction:k==="owner_in"?"in":"out",p_amount:amt,p_moved_on:day,p_note:note||null,p_request_id:req});
+    await sendMoneyOp(op);keepMoneyOp(null);
     MON.form=null;show("#monForm",false);
     await showMoney(new URLSearchParams({day}));
     if(location.hash!=="#/money?day="+day){SKIP=true;location.hash="#/money?day="+day;HERE=location.hash;}
@@ -2611,11 +2682,14 @@ $("#mSave").onclick=async()=>{
     const low=(MON.data.positions||[]).filter(p=>(+p.account_id===from||+p.account_id===to)&&p.book_balance!==null&&toP(p.book_balance)<0);
     $("#monMsg").textContent="Recorded."+(low.length?` ${low.map(p=>p.name).join(" and ")} ${low.length>1?"are":"is"} now below zero on this day: an entry is probably missing or wrong.`:"");
   }catch(e){
+    const kd=kind(e);
     // A clear refusal: nothing was saved, so the next try is a new request.
-    // No connection: keep the same request, so a retry never records twice.
-    if(kind(e)==="refused")MON.form.req=newId();
-    failed(e,"#mErr");
-  }finally{busy(b,false);}
+    if(kd==="refused"){keepMoneyOp(null);MON.form.req=newId();failed(e,"#mErr");}
+    // Signed out: the request stays on the phone and is settled after signing in.
+    else if(kd==="revoked"||kd==="expired")failed(e,"#mErr");
+    // No answer: it may be saved. Lock the details; settle before anything new.
+    else showUnconfirmed(op);
+  }finally{busy(b,false);if(moneyPending())b.textContent="Check and finish";}
 };
 $("#monDay").onchange=()=>{const v=$("#monDay").value;if(isDay(v))go("#/money?day="+v);};
 $("#monToday").onclick=()=>go("#/money");

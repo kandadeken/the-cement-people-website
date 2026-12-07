@@ -124,7 +124,7 @@ drop function tcp_private.clean_text(text, integer);
 drop function tcp_private.repeat_movement(uuid, text);
 drop function tcp_private.movement_amount(numeric);
 drop function tcp_private.movement_account(bigint, date);
-drop function tcp_private.account_for_new_payment(text, text, bigint);
+drop function tcp_private.account_for_new_payment(text, text, bigint, date);
 drop function tcp_private.account_kind_for_method(text);
 
 -- R1's tables (their triggers go with them).

@@ -185,10 +185,21 @@ $$;
 -- The account a NEW payments row belongs to:
 --   - a correction: the account of the payment it undoes (even if that
 --     account has since closed: a correction moves no money);
---   - a payment or refund: the active account of its method's kind.
+--   - a payment or refund: the account of its method's kind that was open
+--     on the row's date (paid_on): opened on or before it, and either still
+--     active or closed after it. On the day one account closes and another
+--     opens, the new one takes it. So a receipt entered late, after a wallet
+--     was replaced, goes to the wallet that was in use when it was paid
+--     (ChatGPT's review of PR #54, 7 Dec 2026). A refund is always dated
+--     today, so it always comes from the account in use today.
+--   - a payment dated before any account of its kind opened: the account
+--     that opened next after that date, whose opening count already holds
+--     that money (it is linked for history and does not count).
+--   Nothing fits (no account of that kind in use on that date or later,
+--   such as a bank transfer today): refused, with R0's message for banks.
 -- The account row is locked (shared) until the end of the transaction, so it
 -- cannot be closed or replaced while the receipt is being saved.
-create function tcp_private.account_for_new_payment(p_kind text, p_method text, p_reverses bigint)
+create function tcp_private.account_for_new_payment(p_kind text, p_method text, p_reverses bigint, p_on date)
 returns bigint
 language plpgsql
 set search_path = ''
@@ -196,6 +207,7 @@ as $$
 declare
   acct bigint;
   k    text := tcp_private.account_kind_for_method(p_method);
+  d    date := coalesce(p_on, current_date);
 begin
   if p_kind = 'correction' then
     select pa.account_id into acct from public.payment_accounts pa where pa.payment_id = p_reverses;
@@ -205,7 +217,24 @@ begin
     perform 1 from public.money_accounts where id = acct for share;
     return acct;
   end if;
-  select a.id into acct from public.money_accounts a where a.kind = k and a.status = 'active' for share;
+  -- The account in use on that date (the newest, if two meet on a changeover day).
+  select a.id into acct
+    from public.money_accounts a
+   where a.kind = k and a.opened_on is not null and a.opened_on <= d
+     and (a.status = 'active' or (a.status = 'closed' and a.closed_on > d))
+   order by a.opened_on desc, a.id desc
+   limit 1
+   for share;
+  -- Before any account of that kind opened: the first one opened after it.
+  if acct is null and p_kind = 'payment' then
+    select a.id into acct
+      from public.money_accounts a
+     where a.kind = k and a.opened_on is not null and a.opened_on > d
+       and (a.status = 'active' or a.closed_on > d)
+     order by a.opened_on, a.id
+     limit 1
+     for share;
+  end if;
   if acct is null then
     if k = 'bank' then
       raise exception 'Bank transfers cannot be recorded yet: TCP''s business bank account is not set up. If the money came by Mobile Money or cash, record it that way.';
@@ -240,7 +269,7 @@ declare
   used text;
 begin
   -- No active account of that kind (for bank: "not set up") stops it here.
-  acct := tcp_private.account_for_new_payment(new.kind, new.method, new.reverses_payment_id);
+  acct := tcp_private.account_for_new_payment(new.kind, new.method, new.reverses_payment_id, new.paid_on);
 
   if new.kind = 'payment' and new.method in ('mobile_money', 'bank_transfer') then
     -- 1. The transaction reference is required.
@@ -280,7 +309,7 @@ set search_path = ''
 as $$
 begin
   insert into public.payment_accounts (payment_id, account_id)
-  values (new.id, tcp_private.account_for_new_payment(new.kind, new.method, new.reverses_payment_id));
+  values (new.id, tcp_private.account_for_new_payment(new.kind, new.method, new.reverses_payment_id, new.paid_on));
   return null;
 end;
 $$;
@@ -1039,7 +1068,7 @@ revoke all on all sequences in schema public from anon, authenticated, service_r
 
 revoke all on function tcp_private.account_kind_for_method(text) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.guard_money_accounts() from public, anon, authenticated, service_role;
-revoke all on function tcp_private.account_for_new_payment(text, text, bigint) from public, anon, authenticated, service_role;
+revoke all on function tcp_private.account_for_new_payment(text, text, bigint, date) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.link_payment_account() from public, anon, authenticated, service_role;
 revoke all on function tcp_private.movement_account(bigint, date) from public, anon, authenticated, service_role;
 revoke all on function tcp_private.movement_amount(numeric) from public, anon, authenticated, service_role;
