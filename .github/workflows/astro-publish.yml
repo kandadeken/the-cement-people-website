@@ -188,7 +188,7 @@ jobs:
     # stops publishing without touching anything else.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ASTRO_LIVE == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 60: it may wait for an earlier price publish before deploying.
     timeout-minutes: 60
     permissions:
       contents: read
