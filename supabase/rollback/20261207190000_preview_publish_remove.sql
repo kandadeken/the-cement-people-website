@@ -31,7 +31,9 @@ drop function public.set_publish_test(boolean, integer);
 drop function public.site_publish_state();
 drop function tcp_private.run_site_publish();
 drop function tcp_private.check_site_publish(timestamptz);
-drop function tcp_private.observe_site_publish(bigint, text, text, bigint, text, text, timestamptz);
+drop function tcp_private.run_state(jsonb);
+drop function tcp_private.observe_site_publish(bigint, jsonb, timestamptz);
+drop function tcp_private.dispatch_verdict(integer);
 drop function tcp_private.confirm_site_publish(bigint);
 drop function tcp_private.start_site_publish();
 drop function tcp_private.begin_site_publish();
@@ -42,7 +44,10 @@ alter table public.site_publish_requests
   drop column request_ref, drop column test_failure, drop column dispatch_request_id,
   drop column dispatch_result, drop column runs_request_id, drop column site_request_id,
   drop column served_fingerprint, drop column served_checked_at, drop column flagged_at,
-  drop column restore_requested_at, drop column restore_dispatch_request_id, drop column check_note;
+  drop column restore_requested_at, drop column restore_dispatch_request_id, drop column check_note,
+  drop column github_run_done_at, drop column site_request_sent_at, drop column served_asked_at,
+  drop column restore_attempts, drop column restore_ref, drop column restore_dispatch_result,
+  drop column restore_run_id, drop column restore_run_url, drop column restore_result, drop column restore_done_at;
 
 drop table tcp_private.site_publish_settings;
 

@@ -15,8 +15,18 @@
 --   C. Run C: built, not confirmed -> "unresolved"; while unresolved nothing
 --      else starts; past 30 minutes -> flagged, still unresolved (never
 --      "failed" on a guess); the site then seen showing it -> confirmed.
---      C2: flagged, the previous release restored and seen -> "failed",
+--      C2: flagged, the owner restores: while the restore is pending
+--      nothing is decided (even the site showing either release); after
+--      the restore run finished, a read asked before it finished does not
+--      count; one asked after it, showing the previous release -> "failed",
 --      publishing resumes.
+--      C3: a refused restore, or one that never starts, can be tried again;
+--      a restore that failed while the site shows release N -> confirmed.
+--   U. Unclear answers: GitHub's answer to a start is sorted into accepted,
+--      refused (4xx) or unclear (5xx, timeout, none); unclear -> paused
+--      ("unresolved"), never failed; a failed build only fails the request
+--      once a site read asked after the build finished shows the previous
+--      release.
 --   P. Permissions and the test switches.
 \set QUIET on
 \set owner   '''11111111-1111-1111-1111-111111111111'''
@@ -53,13 +63,15 @@ select tcp_test.ok(:'ref2' = 'tcp-test-publish-' || :q2, 'A: the request gets it
 select tcp_test.ok((select status from public.site_publish_requests where id = :q2) = 'building', 'A: building');
 select tcp_test.ok((tcp_private.begin_site_publish()).id is null, 'S: one in flight: nothing else begins');
 -- GitHub accepted, the run is going, the site still shows release 1.
-select tcp_test.ok(tcp_private.observe_site_publish(:q2, 'accepted', 'in_progress', 9001, 'https://github.com/run/9001', :'fp1') = 'building',
+select tcp_test.ok(tcp_private.observe_site_publish(:q2, jsonb_build_object('dispatch', 'accepted', 'run', 'in_progress', 'run_id', 9001,
+                   'run_url', 'https://github.com/run/9001', 'served', :'fp1', 'served_asked_at', now())) = 'building',
                    'A: running, site shows release 1: still building');
 select tcp_test.ok((select current_price from public.products where id = :dzata) = 110, 'A: nothing live yet');
 -- Finished; then the site shows release 2.
-select tcp_test.ok(tcp_private.observe_site_publish(:q2, null, 'success', 9001, null, :'fp1') = 'unresolved',
+select tcp_test.ok(tcp_private.observe_site_publish(:q2, jsonb_build_object('run', 'success', 'run_done_at', now(),
+                   'served', :'fp1', 'served_asked_at', now() - interval '1 minute')) = 'unresolved',
                    'A: built, not yet seen on the site: unresolved');
-select tcp_test.ok(tcp_private.observe_site_publish(:q2, null, 'success', 9001, null, :'fp2') = 'live',
+select tcp_test.ok(tcp_private.observe_site_publish(:q2, jsonb_build_object('served', :'fp2', 'served_asked_at', now())) = 'live',
                    'A: the site shows release 2: live');
 select tcp_test.ok((select current_price from public.products where id = :dzata) = 111, 'A: Dzata is 111 for invoices');
 select tcp_test.ok((select count(*) from public.price_changes) = 1
@@ -92,8 +104,13 @@ reset role;
 select (q).id as q3, (q).test_failure as tf3 from (select tcp_private.begin_site_publish() q) x \gset
 select tcp_test.ok(:'tf3' = 'checks', 'B: the build carries the failure switch');
 select tcp_test.ok((select next_test_failure from tcp_private.site_publish_settings) is null, 'B: the switch is used once');
-select tcp_test.ok(tcp_private.observe_site_publish(:q3, 'accepted', 'failure', 9002, 'https://github.com/run/9002', :'fp2') = 'failed',
-                   'B: build failed, site still shows release 2: failed');
+select tcp_test.ok(tcp_private.observe_site_publish(:q3, jsonb_build_object('dispatch', 'accepted', 'run', 'failure', 'run_id', 9002,
+                   'run_url', 'https://github.com/run/9002', 'run_done_at', now(),
+                   'served', :'fp2', 'served_asked_at', now() - interval '1 minute')) = 'unresolved',
+                   'U: build failed, but the site read was asked before it finished: unresolved');
+select tcp_test.ok(tcp_private.observe_site_publish(:q3, jsonb_build_object('served', :'fp2', 'served_asked_at', now() + interval '1 minute'),
+                   now() + interval '2 minutes') = 'failed',
+                   'B: build failed, a read asked after it finished shows release 2: failed');
 select tcp_test.ok((select current_price from public.products where id = :supa) = 100, 'B: Supacem 42.5R still 100');
 select tcp_test.ok((select cr.release_no from public.site_live l join public.catalogue_releases cr on cr.id = l.release_id) = 2,
                    'B: site_live still release 2');
@@ -105,18 +122,39 @@ set role authenticated;
 select (public.publish_release('Test: again', gen_random_uuid())) ->> 'release_no' as r4 \gset
 reset role;
 select (tcp_private.begin_site_publish()).id as q4 \gset
-select tcp_test.ok(tcp_private.observe_site_publish(:q4, 'accepted', 'failure', 9003, null, null) = 'unresolved',
+select tcp_test.ok(tcp_private.observe_site_publish(:q4, jsonb_build_object('dispatch', 'accepted', 'run', 'failure', 'run_id', 9003,
+                   'run_done_at', now())) = 'unresolved',
                    'B: failed build, site not read: unresolved (not failed on a guess)');
-select tcp_test.ok(tcp_private.observe_site_publish(:q4, null, 'failure', 9003, null, :'fp2') = 'failed',
-                   'B: then the site seen showing release 2: failed');
+select tcp_test.ok(tcp_private.observe_site_publish(:q4, jsonb_build_object('served', :'fp2', 'served_asked_at', now() + interval '1 minute')) = 'failed',
+                   'B: then a fresh read shows release 2: failed');
 -- GitHub refusing the start.
 set request.jwt.claim.sub = :owner;
 set role authenticated;
 select (public.publish_release('Test: refused', gen_random_uuid())) ->> 'release_no' as r5 \gset
 reset role;
 select (tcp_private.begin_site_publish()).id as q5 \gset
-select tcp_test.ok(tcp_private.observe_site_publish(:q5, 'rejected', null, null, null, null) = 'failed',
+select tcp_test.ok(tcp_private.observe_site_publish(:q5, jsonb_build_object('dispatch', 'rejected')) = 'failed',
                    'B: GitHub refused the start: failed, nothing published');
+
+-- ------------------------------------------------ U. unclear answers
+select tcp_test.ok(tcp_private.dispatch_verdict(204) = 'accepted', 'U: 204 is accepted');
+select tcp_test.ok(tcp_private.dispatch_verdict(c) = 'rejected', format('U: %s is a refusal', c)) from unnest(array[401, 403, 404, 422, 429]) c;
+select tcp_test.ok(tcp_private.dispatch_verdict(c) = 'uncertain', format('U: %s is unclear', coalesce(c::text, 'no status')))
+  from unnest(array[408, 500, 502, 503, 504, null]) c;
+set request.jwt.claim.sub = :owner;
+set role authenticated;
+select (public.publish_release('Test: unclear start', gen_random_uuid())) ->> 'release_no' as r5b \gset
+reset role;
+select (tcp_private.begin_site_publish()).id as q5b \gset
+select tcp_test.ok(tcp_private.observe_site_publish(:q5b, jsonb_build_object('dispatch', 'uncertain')) = 'unresolved',
+                   'U: an unclear answer to the start: unresolved, not failed');
+select tcp_test.ok((select check_note from public.site_publish_requests where id = :q5b) like '%unclear%paused%', 'U: ... with the reason');
+select tcp_test.ok((tcp_private.begin_site_publish()).id is null, 'U: ... and publishing is paused');
+select tcp_test.ok(tcp_private.observe_site_publish(:q5b, jsonb_build_object('served', :'fp2', 'served_asked_at', now())) = 'unresolved',
+                   'U: no run seen, site shows the previous release: still unresolved');
+select tcp_test.ok(tcp_private.observe_site_publish(:q5b, jsonb_build_object('run', 'failure', 'run_id', 9005, 'run_done_at', now(),
+                   'served', :'fp2', 'served_asked_at', now() + interval '1 minute')) = 'failed',
+                   'U: the run is found, it failed, and a fresh read shows the previous release: failed');
 
 -- ------------------------------------------------ C. run C: not confirmed
 set request.jwt.claim.sub = :owner;
@@ -125,7 +163,8 @@ select (public.publish_release('Test: unconfirmed', gen_random_uuid())) ->> 'rel
 reset role;
 select fingerprint as fp6 from public.catalogue_releases where release_no = :r6 \gset
 select (tcp_private.begin_site_publish()).id as q6 \gset
-select tcp_test.ok(tcp_private.observe_site_publish(:q6, 'accepted', 'success', 9006, null, null) = 'unresolved',
+select tcp_test.ok(tcp_private.observe_site_publish(:q6, jsonb_build_object('dispatch', 'accepted', 'run', 'success', 'run_id', 9006,
+                   'run_done_at', now())) = 'unresolved',
                    'C: built and published, not confirmed: unresolved');
 -- Paused: a newer release waits.
 set request.jwt.claim.sub = :owner;
@@ -134,7 +173,7 @@ select (public.publish_release('Test: waits behind', gen_random_uuid())) ->> 're
 reset role;
 select tcp_test.ok((tcp_private.begin_site_publish()).id is null, 'C: while unresolved, nothing else begins');
 -- Past the time limit: flagged, still unresolved, still paused.
-select tcp_test.ok(tcp_private.observe_site_publish(:q6, null, 'success', 9006, null, null, now() + interval '31 minutes') = 'unresolved',
+select tcp_test.ok(tcp_private.observe_site_publish(:q6, '{}', now() + interval '31 minutes') = 'unresolved',
                    'C: past 30 minutes: still unresolved');
 select tcp_test.ok((select flagged_at from public.site_publish_requests where id = :q6) is not null
                and (select check_note from public.site_publish_requests where id = :q6) like '%Publishing is paused%',
@@ -142,14 +181,17 @@ select tcp_test.ok((select flagged_at from public.site_publish_requests where id
 select tcp_test.ok((tcp_private.begin_site_publish()).id is null, 'C: still paused');
 select tcp_test.ok((select current_price from public.products where id = :supa) = 100, 'C: nothing live changed');
 -- The site is then read and shows release 6: confirmed (reconciled).
-select tcp_test.ok(tcp_private.observe_site_publish(:q6, null, 'success', 9006, null, :'fp6', now() + interval '40 minutes') = 'live',
+select tcp_test.ok(tcp_private.observe_site_publish(:q6, jsonb_build_object('served', :'fp6', 'served_asked_at', now() + interval '39 minutes'),
+                   now() + interval '40 minutes') = 'live',
                    'C: the site seen showing it: confirmed');
 select tcp_test.ok((select current_price from public.products where id = :supa) = 101, 'C: live prices follow release 6');
 select tcp_test.ok((tcp_private.begin_site_publish()).id is not null, 'C: the pause lifts: release 7 begins');
 
 -- C2: flagged, then the previous release restored and seen again.
 select id as q7 from public.site_publish_requests where status = 'building' \gset
-select tcp_test.ok(tcp_private.observe_site_publish(:q7, 'accepted', 'success', 9007, null, null, now() + interval '31 minutes') = 'unresolved',
+select fingerprint as fp7 from public.catalogue_releases where release_no = :r7 \gset
+select tcp_test.ok(tcp_private.observe_site_publish(:q7, jsonb_build_object('dispatch', 'accepted', 'run', 'success', 'run_id', 9007,
+                   'run_done_at', now()), now() + interval '31 minutes') = 'unresolved',
                    'C2: flagged');
 set request.jwt.claim.sub = :sales;
 set role authenticated;
@@ -159,14 +201,64 @@ set request.jwt.claim.sub = :owner;
 set role authenticated;
 select tcp_test.fails('select public.restore_published_site()', 'not connected');
 reset role;
--- (No key in the test database: the restore's start is marked directly.)
-update public.site_publish_requests set restore_requested_at = now() where id = :q7;
-select tcp_test.ok(tcp_private.observe_site_publish(:q7, null, 'success', 9007, null, :'fp6', now() + interval '33 minutes') = 'failed',
-                   'C2: the previous release seen again after a restore: failed');
+-- (No key in the test database: the restore's start is marked directly, as
+-- restore_published_site marks it.)
+update public.site_publish_requests
+   set restore_attempts = 1, restore_ref = request_ref || '-restore-1', restore_requested_at = now() + interval '32 minutes'
+ where id = :q7;
+select tcp_test.ok(tcp_private.observe_site_publish(:q7, jsonb_build_object('served', :'fp7', 'served_asked_at', now() + interval '33 minutes'),
+                   now() + interval '34 minutes') = 'unresolved',
+                   'C2: restore pending: the site showing release 7 does not confirm it');
+select tcp_test.ok(tcp_private.observe_site_publish(:q7, jsonb_build_object('restore_dispatch', 'accepted', 'restore_run', 'in_progress',
+                   'restore_run_id', 9107, 'served', :'fp6', 'served_asked_at', now() + interval '35 minutes'),
+                   now() + interval '36 minutes') = 'unresolved',
+                   'C2: restore still running: the site showing release 6 does not fail it');
+select tcp_test.ok(tcp_private.observe_site_publish(:q7, jsonb_build_object('restore_run', 'success', 'restore_done_at', now() + interval '40 minutes',
+                   'served', :'fp6', 'served_asked_at', now() + interval '39 minutes'), now() + interval '41 minutes') = 'unresolved',
+                   'C2: restore finished, but that read was asked before it finished: still unresolved');
+select tcp_test.ok((select current_price from public.products where id = :supa) = 101
+               and (select status from public.site_publish_requests where id = :q7) = 'unresolved', 'C2: nothing decided yet');
+select tcp_test.ok(tcp_private.observe_site_publish(:q7, jsonb_build_object('served', :'fp6', 'served_asked_at', now() + interval '42 minutes'),
+                   now() + interval '43 minutes') = 'failed',
+                   'C2: a read asked after the restore finished shows release 6: failed');
 select tcp_test.ok((select cr.release_no from public.site_live l join public.catalogue_releases cr on cr.id = l.release_id) = :r6,
                    'C2: site_live stays release 6');
 select tcp_test.ok(not exists (select 1 from public.site_publish_requests where status in ('building', 'unresolved')),
                    'C2: nothing in flight: publishing resumes');
+
+-- C3: restores that are refused, never start, or fail.
+set request.jwt.claim.sub = :owner;
+set role authenticated;
+select public.draft_product_change(:supa, 'price', '102', 'Test: restore cases', gen_random_uuid()) \gset
+select (public.publish_release('Test: restore cases', gen_random_uuid())) ->> 'release_no' as r8 \gset
+reset role;
+select fingerprint as fp8 from public.catalogue_releases where release_no = :r8 \gset
+select (tcp_private.begin_site_publish()).id as q8 \gset
+select tcp_test.ok(tcp_private.observe_site_publish(:q8, jsonb_build_object('dispatch', 'accepted', 'run', 'success', 'run_id', 9008,
+                   'run_done_at', now()), now() + interval '31 minutes') = 'unresolved', 'C3: flagged');
+update public.site_publish_requests
+   set restore_attempts = 1, restore_ref = request_ref || '-restore-1', restore_requested_at = now() + interval '32 minutes'
+ where id = :q8;
+select tcp_test.ok(tcp_private.observe_site_publish(:q8, jsonb_build_object('restore_dispatch', 'rejected'), now() + interval '33 minutes') = 'unresolved', 'C3: GitHub refused the restore: still paused, the owner can try again');
+select tcp_test.ok((select restore_requested_at from public.site_publish_requests where id = :q8) is null, 'C3: GitHub refused the restore: still paused, the owner can try again (restore flag)');
+update public.site_publish_requests
+   set restore_attempts = 2, restore_ref = request_ref || '-restore-2', restore_requested_at = now() + interval '34 minutes',
+       restore_dispatch_result = null
+ where id = :q8;
+select tcp_test.ok(tcp_private.observe_site_publish(:q8, jsonb_build_object('restore_dispatch', 'uncertain'), now() + interval '50 minutes') = 'unresolved', 'C3: an unclear answer to the restore: waiting for its run');
+select tcp_test.ok((select restore_requested_at from public.site_publish_requests where id = :q8) is not null, 'C3: an unclear answer to the restore: waiting for its run (restore flag)');
+select tcp_test.ok(tcp_private.observe_site_publish(:q8, '{}', now() + interval '70 minutes') = 'unresolved', 'C3: no restore run within 30 minutes: still paused, the owner can try again');
+select tcp_test.ok((select restore_requested_at from public.site_publish_requests where id = :q8) is null, 'C3: no restore run within 30 minutes: still paused, the owner can try again (restore flag)');
+update public.site_publish_requests
+   set restore_attempts = 3, restore_ref = request_ref || '-restore-3', restore_requested_at = now() + interval '71 minutes',
+       restore_dispatch_result = null
+ where id = :q8;
+select tcp_test.ok(tcp_private.observe_site_publish(:q8, jsonb_build_object('restore_dispatch', 'accepted', 'restore_run', 'failure',
+                   'restore_run_id', 9108, 'restore_done_at', now() + interval '75 minutes',
+                   'served', :'fp8', 'served_asked_at', now() + interval '76 minutes'), now() + interval '77 minutes') = 'live',
+                   'C3: the restore failed and a fresh read shows release 8: confirmed');
+select tcp_test.ok((select cr.release_no from public.site_live l join public.catalogue_releases cr on cr.id = l.release_id) = :r8,
+                   'C3: site_live is release 8');
 
 -- ------------------------------------------------ P. permissions and switches
 set request.jwt.claim.sub = :sales;
@@ -178,7 +270,7 @@ set request.jwt.claim.sub = :finance;
 set role authenticated;
 select tcp_test.fails('select public.set_publish_test(false, 10)', 'the finance role cannot');
 select tcp_test.fails('select public.restore_published_site()', 'the finance role cannot');
-select tcp_test.fails('select tcp_private.observe_site_publish(1, null, null, null, null, null)', 'permission denied');
+select tcp_test.fails($$select tcp_private.observe_site_publish(1, '{}')$$, 'permission denied');
 select tcp_test.fails('select * from tcp_private.site_publish_settings', 'permission denied');
 reset role;
 set request.jwt.claim.sub = :owner;

@@ -220,15 +220,27 @@ new is readable from outside.
    publishing is not connected.
 2. Merge order: this website pull request first (the preview's workflow uses
    `web/scripts/release-to-data.mjs` from main), then the preview repository's
-   `publish-preview.yml`.
-3. The job sends a release to the workflow; the workflow checks the
-   fingerprint, builds, runs every website test, and pushes. The job then
-   reads `https://kandadeken.github.io/release.json`; only when it shows the
-   release's fingerprint does the release go live in the database.
-4. If the run succeeds but the site isn't confirmed within 30 minutes, the
-   release stays "unresolved", is flagged on Home and the Website tab, and no
-   other release is sent until it is confirmed or the owner presses "Restore
-   the previous release" and the site is seen showing it again.
+   workflows.
+3. In the preview repository: Settings → Pages → Source → "GitHub Actions".
+   The workflow deploys with GitHub Pages' own deployment, which fails the
+   run if Pages fails (a push made with a workflow's token would not start a
+   branch-based Pages build).
+4. The job sends a release to the workflow; the workflow checks the
+   fingerprint, builds, runs every website test, and deploys. The job then
+   reads `https://kandadeken.github.io/release.json` (a fresh address every
+   time, so never a cached copy); only when it shows the release's
+   fingerprint does the release go live in the database.
+5. An unclear answer from GitHub to a start (a 5xx, a timeout, no answer) is
+   not a refusal: the release goes "unresolved" and publishing pauses until
+   the run or the site is checked. A failed build only fails the release once
+   a site read asked after the build finished shows the previous release.
+6. If the release isn't confirmed within 30 minutes, it stays "unresolved", is
+   flagged on Home and the Website tab, and no other release is sent until it
+   is confirmed or the owner presses "Restore the previous release". A restore
+   is decided by its own run: nothing is confirmed or failed while it is
+   pending; once it has finished, a site read asked after it decides. A
+   refused restore, or one that never starts within 30 minutes, can be tried
+   again.
 
 Test switches (owner, SQL editor or the function `set_publish_test`):
 `select set_publish_test(true);` makes the next build fail at its checks;
