@@ -535,6 +535,11 @@ STANDIN = r"""
       const included = [];
       Object.entries(C().drafts).forEach(([id, d]) => Object.keys(d).forEach(f => included.push({target: "product", id: +id, field: f, edit_id: C().editIds[id + ":" + f]})));
       return {release_no: makeRelease(snap(true), included, a.p_note.trim(), null, a.p_request_id, a.p_note.trim()), replayed: false}; }),
+    // Live price publishing (20261208170000): the catalogue the site shows,
+    // as a new release (the stand-in keeps it simple: no replay check).
+    publishCurrent: a => net("publishCurrent", () => { staffOnly("owner");
+      if (!(a.p_reason || "").trim()) throw dbErr("Say why the current release is being published again");
+      return {release_no: makeRelease(liveRel().catalogue, [], "Current release published again: " + a.p_reason.trim(), liveRel().release_no, a.p_request_id, "c"), replayed: false}; }),
     bringBack: a => net("bringBack", () => { staffOnly("owner");
       if (!(a.p_reason || "").trim()) throw dbErr("Say why this release is being brought back");
       const src = C().releases.find(r => r.release_no === a.p_release_no); if (!src) throw dbErr("There is no release " + a.p_release_no);
@@ -4340,3 +4345,44 @@ def test_w03_queued_to_live_without_leaving_the_tab(browser):
     page.wait_for_function("document.querySelector('#wRels').textContent.includes('On the website')")
     assert not page.locator("#wPubState", has_text="Queued").count()
     assert not errors
+
+
+#   W04  live price publishing (20261208170000): with the target on the live
+#        site, the tab names thecementpeople.com; the owner (only) can publish
+#        the current release again when nothing is on its way: a new release
+#        with the same catalogue, queued like any release
+def test_w04_publish_current_release_and_live_wording(browser):
+    page, errors = _bo(browser, seed=MIX)
+    page.evaluate("() => { __db.pub = {connected: true, target: 'live', site_url: 'https://thecementpeople.com'}; }")
+    page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("#wCurrent:not([hidden])")
+    assert "thecementpeople.com shows release 1" in page.text_content("#wLive")
+    page.click("#wCurrent")
+    page.wait_for_selector("#wBackBox:not([hidden])")
+    assert "Every price stays the same" in page.text_content("#wBackLabel")
+    assert page.text_content("#wBackYes") == "Publish it again"
+    page.click("#wBackYes")
+    assert "Give a reason" in page.text_content("#wBackErr")
+    page.fill("#wBackWhy", "Switch-on proof")
+    page.click("#wBackYes")
+    page.wait_for_function("document.querySelector('#wRelMsg').textContent.startsWith('Release 2 made with the catalogue the site shows now')")
+    assert page.evaluate("JSON.stringify(__db.cat.releases.at(-1).catalogue) === JSON.stringify(__db.cat.releases[0].catalogue)")
+    assert page.text_content("#wWait").startswith("Queued: release 2")
+    assert "goes to thecementpeople.com within a minute" in page.text_content("#wWait")
+    assert page.locator("#wCurrent").is_hidden(), "nothing more while a release is waiting"
+    # Bring this back still has its own wording.
+    page.evaluate("() => { const c = __db.cat; c.requests.find(r => r.release_no === 2).status = 'live'; c.live = 2; }")
+    page.evaluate("location.hash = '#/'"); page.evaluate("location.hash = '#/website'")
+    page.wait_for_selector("[data-back='1']")
+    page.click("[data-back='1']")
+    assert page.text_content("#wBackYes") == "Bring it back"
+    assert page.evaluate("document.querySelector('#wBackWhy').maxLength") == 200
+    # Finance never sees the button.
+    page2, errors2 = _bo(browser, seed=MIX, staff=TEAM, users=[OWNER, FIN, SALES], who=FIN)
+    page2.evaluate("() => { __db.pub = {connected: true, target: 'live'}; }")
+    page2.evaluate("location.hash = '#/website'")
+    page2.wait_for_selector("#wLive")
+    page2.wait_for_timeout(300)
+    assert page2.locator("#wCurrent").is_hidden()
+    assert not errors and not errors2
+

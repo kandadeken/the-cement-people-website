@@ -161,6 +161,9 @@ function supabaseApi(){
     preview:()=>sb.rpc("preview_release").then(out),
     publish:a=>sb.rpc("publish_release",a).then(out),
     bringBack:a=>sb.rpc("bring_back_release",a).then(out),
+    // Live price publishing (20261208170000): a new release with exactly the
+    // catalogue the site shows; used once at the switch-on to prove the route.
+    publishCurrent:a=>sb.rpc("publish_current_release",a).then(out),
     releases:a=>sb.rpc("release_list",a).then(out),
     setNotice:a=>sb.rpc("set_site_notice",a).then(out),
     recordBackup:a=>sb.rpc("record_backup_event",a).then(out),
@@ -2384,19 +2387,24 @@ function renderChanges(pv){
 // One line saying where publishing stands, to notice when it moves on.
 function pubSig(w,p){const f=p&&p.in_flight,l=p&&p.last;
   return JSON.stringify([w.live&&w.live.release_no,w.waiting&&w.waiting.release_no,f&&[f.release_no,f.status,f.flagged,f.restore_requested],l&&[l.release_no,l.status]]);}
+// Which site releases go to: the preview (tcp-test) or, once production is
+// switched on (20261208170000), thecementpeople.com.
+const siteName=pub=>pub&&pub.target==="live"?"thecementpeople.com":"the preview site";
 // The lines at the top of the Website tab: what the site shows, what is
 // queued, and the publishing state. Also used by the 20-second refresh,
 // which touches nothing else on the tab (open forms stay as they are).
 function renderPublishLines(pub){
   WEB.pub=pub;const L=WEB.live;
-  // Since the preview test publish (20261207190000) this database publishes
-  // to the preview site only; thecementpeople.com comes later, separately.
+  // tcp-test publishes to the preview site (20261207190000); production,
+  // once switched on, to thecementpeople.com (20261208170000).
   const where=pub&&pub.target==="preview"?"The preview site (kandadeken.github.io)":"thecementpeople.com";
   $("#wLive").textContent=L?`${where} shows release ${L.release_no} (since ${noteTime(L.since)}): ${L.note}`:"No release recorded yet.";
   $("#wWait").textContent=WEB.waiting&&!(pub&&pub.in_flight)?(pub&&pub.connected
-    ?`Queued: release ${WEB.waiting.release_no} (${WEB.waiting.note}) goes to the preview site within a minute. You can leave this page.`
+    ?`Queued: release ${WEB.waiting.release_no} (${WEB.waiting.note}) goes to ${siteName(pub)} within a minute. You can leave this page.`
     :`Release ${WEB.waiting.release_no} is waiting to go to the website (${WEB.waiting.note}).`):"";
   renderPublishState(pub);
+  // "Publish the current release again": owner, connected, nothing on its way.
+  show("#wCurrent",!!(isOwner()&&pub&&pub.connected&&!pub.in_flight&&!WEB.waiting));
   watchPublish(!!(pub&&pub.connected&&(pub.in_flight||WEB.waiting)));
 }
 // Publishing (preview test): the release on its way, in plain words, as one
@@ -2408,11 +2416,11 @@ function renderPublishState(pub){
   const box=$("#wPubState");if(!box)return;
   const f=pub&&pub.in_flight,last=pub&&pub.last;let html="";
   if(f&&!f.flagged){
-    html+=`<p class="dk-help"><b>Still checking: release ${f.release_no} ${PUB_WORD[f.status]||f.status} the preview site.</b> ${esc(f.note||"")}`
+    html+=`<p class="dk-help"><b>Still checking: release ${f.release_no} ${PUB_WORD[f.status]||f.status} ${siteName(pub)}.</b> ${esc(f.note||"")}`
       +(f.run_url?` <a href="${esc(f.run_url)}" target="_blank" rel="noopener">See the build</a>`:"")
       +` Invoices keep today's prices until it is confirmed. You can leave this page.</p>`;
   }else if(f){
-    html+=`<p class="dk-help"><b>Needs attention: release ${f.release_no} ${PUB_WORD[f.status]||f.status} the preview site.</b> ${esc(f.note||"")}`
+    html+=`<p class="dk-help"><b>Needs attention: release ${f.release_no} ${PUB_WORD[f.status]||f.status} ${siteName(pub)}.</b> ${esc(f.note||"")}`
       +(f.run_url?` <a href="${esc(f.run_url)}" target="_blank" rel="noopener">See the build</a>`:"")+`</p>`;
     if(f.flagged)html+=`<p class="dk-flag">Not confirmed in time: the preview may show release ${f.release_no} while invoices still use the previous prices. Publishing is paused until it is confirmed or the previous release is back.</p>`
       +(isOwner()&&!f.restore_requested?`<button type="button" id="wRestore" class="dk-btn">Restore the previous release</button>`:"");
@@ -2420,7 +2428,7 @@ function renderPublishState(pub){
     html+=`<p class="dk-help"><b>Needs attention: release ${last.release_no} was not published.</b> ${esc(last.note||"")}`+(last.run_url?` <a href="${esc(last.run_url)}" target="_blank" rel="noopener">See the build</a>`:"")
       +` Invoices and the website keep the previous prices; the changes are still waiting.</p>`;
   }else if(last&&last.status==="live"){
-    html+=`<p class="dk-help"><b>Live: release ${last.release_no} was confirmed on the preview site${last.finished_at?" at "+esc(noteTime(last.finished_at)):""}.</b> Invoices use its prices.</p>`;
+    html+=`<p class="dk-help"><b>Live: release ${last.release_no} was confirmed on ${siteName(pub)}${last.finished_at?" at "+esc(noteTime(last.finished_at)):""}.</b> Invoices use its prices.</p>`;
   }
   box.innerHTML=html;
   const b=$("#wRestore");if(b)b.onclick=async()=>{busy(b,true,"Restoring…");
@@ -2463,7 +2471,7 @@ $("#wPublish").addEventListener("click",async()=>{
   try{const r=await api.publish({p_note:note,p_request_id:reqFor(key)});doneReq(key);$("#wNote").value="";
     await showWebsite();
     $("#wPubMsg").textContent=WEB.pub&&WEB.pub.connected
-      ?`Release ${r.release_no} queued. It goes to the preview site within a minute and is checked there before invoices change. You can leave this page; come back to see whether it is live.`
+      ?`Release ${r.release_no} queued. It goes to ${siteName(WEB.pub)} within a minute and is checked there before invoices change. You can leave this page; come back to see whether it is live.`
       :`Release ${r.release_no} made. It is waiting: publishing to the website arrives in the next update, so invoices and the website keep today's prices.`;}
   catch(err){catFailed(err,"#wErr");}finally{busy(btn,false);}
 });
@@ -2474,14 +2482,23 @@ function renderReleases(rels){
     ${isOwner()&&r.status!=="live"?`<button type="button" class="dk-link" data-back="${r.release_no}">Bring this back</button>`:""}</div>`).join("")||`<p class="dk-help">No releases yet.</p>`;}
 $("#wRels").addEventListener("click",e=>{const b=e.target.closest("[data-back]");if(!b)return;
   BACK=+b.dataset.back;$("#wBackLabel").textContent=`Why bring back release ${BACK}? A new release is made with its catalogue.`;
+  $("#wBackWhy").maxLength=200;$("#wBackYes").textContent="Bring it back";
   $("#wBackWhy").value="";$("#wBackErr").textContent="";show("#wBackBox",true);$("#wBackWhy").focus();});
 $("#wBackNo").addEventListener("click",()=>{BACK=null;show("#wBackBox",false);});
+$("#wCurrent").addEventListener("click",()=>{
+  BACK="current";$("#wBackLabel").textContent="Why publish the current release again? Every price stays the same; it checks the route to the website.";
+  $("#wBackWhy").value="";$("#wBackWhy").maxLength=160;$("#wBackErr").textContent="";$("#wBackYes").textContent="Publish it again";
+  show("#wBackBox",true);$("#wBackWhy").focus();});
 $("#wBackYes").addEventListener("click",async()=>{
   const btn=$("#wBackYes");if(btn.disabled||!BACK)return;const why=$("#wBackWhy").value.trim();
   if(!why){$("#wBackErr").textContent="Give a reason: it is kept with the release.";return;}
   const src=BACK,key=JSON.stringify(["back",src,why]);busy(btn,true,"Saving…");$("#wBackErr").textContent="";
-  try{const r=await api.bringBack({p_release_no:src,p_reason:why,p_request_id:reqFor(key)});doneReq(key);
-    await showWebsite();$("#wRelMsg").textContent=`Release ${r.release_no} made with release ${src}'s catalogue. It is waiting, like any release.`;}
+  try{if(src==="current"){
+      const r=await api.publishCurrent({p_reason:why,p_request_id:reqFor(key)});doneReq(key);
+      await showWebsite();$("#wRelMsg").textContent=`Release ${r.release_no} made with the catalogue the site shows now: every price stays the same. It is queued like any release.`;
+    }else{
+    const r=await api.bringBack({p_release_no:src,p_reason:why,p_request_id:reqFor(key)});doneReq(key);
+    await showWebsite();$("#wRelMsg").textContent=`Release ${r.release_no} made with release ${src}'s catalogue. It is waiting, like any release.`;}}
   catch(err){catFailed(err,"#wBackErr");}finally{busy(btn,false);}
 });
 
@@ -2537,8 +2554,8 @@ async function showWebAlerts(){
   let pub=null;if(api.publishState){try{pub=await api.publishState();}catch(e){}}
   const fl=pub&&pub.in_flight;
   if(fl&&fl.flagged)rows.push(`<a class="dk-hrow warn" href="#/website"><b>Release ${fl.release_no} is not confirmed: publishing is paused</b><small>Check the Website tab</small></a>`);
-  else if(fl)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${fl.release_no} is on its way to the preview site</b><small>${esc(fl.note||"")}</small></a>`);
-  else if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>${pub&&pub.connected?"Queued: it goes to the preview site within a minute":"Publishing to the website arrives in the next update"}</small></a>`);
+  else if(fl)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${fl.release_no} is on its way to ${siteName(pub)}</b><small>${esc(fl.note||"")}</small></a>`);
+  else if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>${pub&&pub.connected?`Queued: it goes to ${siteName(pub)} within a minute`:"Publishing to the website arrives in the next update"}</small></a>`);
   if(w.notice&&w.notice.showing)rows.push(`<a class="dk-hrow" href="#/website"><b>A notice is switched on</b><small>“${esc(w.notice.message)}” · not on the website until the next update</small></a>`);
   (w.backup_warnings||[]).forEach(t=>rows.push(`<a class="dk-hrow warn" href="#/website"><b>${esc(t)}</b><small>Backup records</small></a>`));
   $("#hWebRows").innerHTML=rows.join("");show("#hWeb",rows.length>0);

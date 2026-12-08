@@ -16,6 +16,20 @@ name: Astro publishing
 # On pull requests that touch the website, the build-and-check job runs too
 # (never the publish job), so a change that would break the build or the
 # checks shows a red cross before it is merged.
+#
+# LIVE PRICES (8 Dec 2026, "TCP Live Price Publishing - Plan"; built, off).
+# Once prices are published from the Back Office, publish-live.yml deploys
+# them and records what it deployed on the branch "live-release". From then
+# on a code change must not bring back the price file in the code:
+#   - on main, when "live-release" exists, the build uses its three data
+#     files (prices, categories, the tests' reference copy) instead of the
+#     code's own, and keeps its release.json;
+#   - before deploying, the publish job waits for earlier publish-live runs
+#     (web/scripts/turnstile.mjs), then STOPS if the release this build was
+#     made with is not the one thecementpeople.com serves
+#     (web/scripts/live-guard.mjs), so it can never put old prices back.
+# Until the first live release "live-release" does not exist and everything
+# works exactly as before.
 
 on:
   push:
@@ -52,9 +66,28 @@ jobs:
       # "true" only once TCP sends its own sign-in email with a 6-digit code;
       # until then the desk signs in through the email's link only.
       PUBLIC_TCP_EMAIL_CODE: ${{ vars.TCP_EMAIL_CODE }}
+    outputs:
+      recorded: ${{ steps.live.outputs.recorded }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+
+      # Main only: the prices thecementpeople.com shows, when live price
+      # publishing has been used (see LIVE PRICES above). Pull requests are
+      # built and tested with the code's own price file, as before.
+      - name: Use the live prices recorded on live-release (main, once live publishing is used)
+        id: live
+        if: github.event_name != 'pull_request'
+        run: |
+          if git fetch -q --depth 1 origin live-release 2>/dev/null; then
+            git checkout FETCH_HEAD -- web/src/data/products.json web/src/data/categories.json tests/baseline/products.json
+            git show FETCH_HEAD:release.json > "$RUNNER_TEMP/live-release.json"
+            node -e 'const r=require(process.env.RUNNER_TEMP+"/live-release.json");console.log(`Building with live release ${r.release_no} (${r.fingerprint.slice(0,12)}…).`)'
+            echo "recorded=$(node -e 'console.log(JSON.stringify(require(process.env.RUNNER_TEMP+"/live-release.json")))')" >> "$GITHUB_OUTPUT"
+          else
+            echo "No live-release branch: live price publishing not used yet; building with the code's own price file."
+            echo "recorded=none" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js (Astro 7 needs 22.23.4 or newer)
         uses: actions/setup-node@v4
@@ -125,6 +158,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # Keeps the live release's release.json on the site, so the production
+      # database still sees the release it confirmed.
+      - name: Keep the live release's release.json in the site
+        if: github.event_name != 'pull_request' && steps.live.outputs.recorded != 'none'
+        run: cp "$RUNNER_TEMP/live-release.json" web/dist/release.json
+
       # The package GitHub Pages publishes. Uploading it publishes nothing
       # by itself; the "Publish" job below does that, after every check above
       # has passed.
@@ -150,13 +189,49 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ASTRO_LIVE == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
+      contents: read
+      actions: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check out the scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: web/scripts
+
+      # Earlier price publishes and restores go first (publish-live.yml has
+      # no concurrency group, so none of them is ever dropped).
+      - name: Wait for earlier price publishes to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at)
+          for i in $(seq 1 160); do
+            gh api "repos/${{ github.repository }}/actions/workflows/publish-live.yml/runs?per_page=50" --jq '.workflow_runs' > "$RUNNER_TEMP/runs.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/runs.json"
+            if node web/scripts/turnstile.mjs "${{ github.run_id }}" "$created" < "$RUNNER_TEMP/runs.json"; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::Still waiting for earlier price publishes after 40 minutes. Nothing was deployed."
+          exit 1
+
+      # Never put old prices back: the release this build was made with must
+      # be the one the live site serves (or neither has one yet).
+      - name: Stop if the live site shows a different release than this build
+        env:
+          RECORDED: ${{ needs.build.outputs.recorded }}
+        run: |
+          if [ "$RECORDED" = "none" ]; then
+            node web/scripts/live-guard.mjs none https://thecementpeople.com/release.json
+          else
+            printf '%s' "$RECORDED" > "$RUNNER_TEMP/recorded.json"
+            node web/scripts/live-guard.mjs "$RUNNER_TEMP/recorded.json" https://thecementpeople.com/release.json
+          fi
+
       - name: Publish the packaged site
         id: deployment
         uses: actions/deploy-pages@v4

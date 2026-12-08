@@ -256,6 +256,53 @@ runs the whole suite). The Back Office says "Queued. You can leave this
 page" and shows one of Live, Still checking or Needs attention. Undo the
 schedule with `supabase/rollback/20261208150000_faster_publish_checks_remove.sql`.
 
+### Live price publishing to thecementpeople.com (built 8 Dec 2026, OFF)
+
+Plan: "TCP Live Price Publishing - Plan" (8 Dec 2026), agreed with ChatGPT and
+Daniel. Migration `20261208170000_live_publish_target.sql`, workflow
+`.github/workflows/publish-live.yml`, changes to `astro-publish.yml`. Live
+publishing is switched on only once the Back Office runs on the production
+database, so the website and new invoices share one set of approved prices.
+
+What keeps it off until then (all three are needed to publish live):
+- no database holds `tcp_live_dispatch_token` (tcp-test never will);
+- every database's setting row names the preview;
+- the repository variable `TCP_LIVE_PUBLISHING` is not `"true"`.
+
+What keeps old prices off the live site once it is on:
+- each live deploy records what it deployed on the branch `live-release`
+  (the three data files and `release.json`; only public things);
+- "Astro publishing" builds code changes on main with those files, and before
+  deploying waits for earlier price publishes, then stops if
+  `thecementpeople.com/release.json` shows a different release than its build
+  (`web/scripts/turnstile.mjs`, `web/scripts/live-guard.mjs`; tests in
+  `tests/test_live_publish_scripts.py`, including a code merge that arrives
+  while a price publish is waiting);
+- `publish-live.yml` has no concurrency group (GitHub keeps only one waiting
+  run per group and would drop a waiting publish or restore); it waits its
+  turn with the same script, and stops if main changed since its build.
+
+Switch-on, each a separate approval:
+1. The production Supabase project exists, the Back Office runs on it, and
+   its catalogue release 1 matches the live site price by price.
+2. Daniel creates a fine-grained GitHub token: repository
+   `kandadeken/the-cement-people-website` only, Actions read and write.
+   Stored in production's Vault only:
+   `select vault.create_secret('<token>', 'tcp_live_dispatch_token');`
+3. Daniel picks a publisher name (8-64 lowercase letters, digits, dashes) and
+   sets it in the repository variable `TCP_LIVE_PUBLISHER`, then sets
+   `TCP_LIVE_PUBLISHING` to `true`.
+4. In production's SQL editor:
+   `update tcp_private.site_publish_settings set target = 'live', repo = 'kandadeken/the-cement-people-website', workflow = 'publish-live.yml', site_url = 'https://thecementpeople.com', publisher = '<the same name>' where id = 1;`
+5. Proof: the owner presses "Publish the current release again" (Website
+   tab). It is live only when `thecementpeople.com/release.json` shows it,
+   and every price stays the same.
+
+Switching it off again: set `TCP_LIVE_PUBLISHING` to anything but `true`
+(builds refuse at once), or delete the token. Removing the database part,
+while the setting names the preview:
+`supabase/rollback/20261208170000_live_publish_target_remove.sql`.
+
 Removing it, before any release has been sent: run
 `supabase/rollback/20261207190000_preview_publish_remove.sql` (test 46 checks
 it, and it refuses once a release has been sent).
