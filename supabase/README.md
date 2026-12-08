@@ -45,7 +45,8 @@ supabase/
 | `catalogue_draft_edits` | Every draft edit for good: from what, to what, why, who, when (the view `price_draft_edits` shows the price edits). Never edited or deleted |
 | `price_changes` | Price changes that went live, one per product per release (filled from catalogue pull request 2). Never edited or deleted |
 | `catalogue_releases` | Every catalogue release exactly as published, with its sha256 fingerprint and the draft edits it includes. Never changed or deleted. Release 1 is the starting catalogue |
-| `site_publish_requests` | One request per release: queued, superseded, then (pull request 2) building, live or failed. The first design's request is kept as "retired" |
+| `site_publish_requests` | One request per release: queued, superseded, building, unresolved (published but not yet confirmed), live or failed. Since the preview test (7 Dec 2026) each also keeps its build reference, the GitHub run, what the site served and when, and whether it was flagged or restored. The first design's request is kept as "retired" |
+| `tcp_private.site_publish_settings` | Preview test (7 Dec 2026): one row saying where releases publish. Its checks allow only the preview site (`kandadeken.github.io`), never thecementpeople.com; also the 30-minute confirmation limit and the two test switches |
 | `site_live` | The release the website shows |
 | `site_notice`, `site_notice_changes` | The emergency notice and every change to it |
 | `backup_events` | Backups made, verified and restore-tested, with their evidence. Never edited or deleted |
@@ -187,6 +188,8 @@ folder (`.github/workflows/database-tests.yml`).
 | `42_c8_cancel_guard_and_defaults` | Checkpoint 8: an invoice holding money or with an active credit note can't be cancelled even by a change made straight in the database, and can be once refunded or the credit note cancelled; drafts can still be discarded; a new table, sequence or function in either TCP schema gives nothing to the public or signed-in users; every table in public has row security, tcp_private gives them nothing, no TCP table or view can be written by them, every view except the public price list runs as the person asking, and the public runs only the site notice; the prepared removal and re-applying |
 | `43_r1_money_accounts` | R1: the starting accounts and the 8 categories; the design's worked day exactly (cash box 1,200, MTN wallet 5,000, receipts 5,500 as entered and 5,000 after corrections, the transfer in neither); a correction of 500 lowers the balance by exactly 500; the opening-balance cutover case by case; closed and not-yet-active accounts take nothing, one active account per kind, an old bank receipt can still be corrected; transfers, expenses (Other needs a note), owner money, backdating within the account's dates, below zero allowed and flagged; movements never edited, reversals once, with a reason, a transfer whole; repeated requests; every permission refusal; nothing reachable directly; a wallet replaced: a receipt entered late goes to (and counts in) the wallet in use on the day it was paid, one from before any opening goes to the wallet opened next, a refund comes from today's wallet |
 | `44_r1_existing_removal_races` | R1: applying it changes no invoice, receipt, Home figure or backup check figure, links every past receipt to the account of its method and opens each account on its earliest receipt with GH₵0; the prepared removal changes nothing either and puts R0's rules back, and refuses (changing nothing) while a reference is live on two accounts of one kind or any money movement exists; at the same moment, two transfers from one account both land, a repeated expense or transfer request is recorded once, two reversals of one entry: one wins, one MoMo reference on two invoices: one wins |
+| `45_preview_publish` | Preview test: the settings can only name the preview; without the token nothing is sent; a release goes building, then live only once the site serves its exact fingerprint (prices, price changes, drafts and the live record change in that one step); a failed build fails only once a site read asked after the build finished shows the old release; a clearly refused start fails, an unclear one (5xx, timeout, no answer) pauses instead; a successful run whose site check is lost goes unresolved, is flagged after 30 minutes, pauses every further publish, and is confirmed later when the site shows it; a restore decides nothing while pending, ignores reads asked before its run finished, and fails the request only when a later read shows the old release; refused or never-started restores can be retried, a failed one with the site showing the new release confirms it; the test switches; every permission refusal |
+| `46_preview_publish_removal` | The prepared removal of the preview test puts everything back exactly, and refuses once any release has been sent to the preview |
 | `10_concurrency` | 20 invoices issued at the same moment get 0001 to 0020 with no gaps or repeats; two payments, two refunds or two corrections racing each other can never overpay or double up |
 
 The race tests were themselves checked: with the payment lock removed,
@@ -200,11 +203,12 @@ removed from an invoice mid-issue). So a pass means the locks work.
   action it undoes that whole step, including any log entry. Supabase's own
   API logs record failed requests; the audit log records everything that
   actually changed.
-- **The website doesn't read from here yet.** Catalogue pull request 1 (28 Nov
-  2026) keeps the catalogue, drafts and releases here; a published release
-  waits, queued. Pull request 2 connects the website (a Supabase Edge
-  Function starts the GitHub build of one named release; the database
-  confirms it from the live site) and only then can a release go live.
+- **thecementpeople.com doesn't read from here yet.** Since the preview test
+  (7 Dec 2026) a published release goes to the noindex preview site
+  `kandadeken.github.io` only: every two minutes a scheduled job sends the
+  release itself to the preview's GitHub build, and confirms it from the
+  preview's `release.json` before any live price changes. Publishing to
+  thecementpeople.com is a separate, later step.
 - **The TCP Back Office** (`/back-office/`, 22 Nov 2026) is built on these
   functions: Home figures, every draft and invoice with search and filters,
   the invoice form (the phase 1 Invoice Desk) and the read-only invoice view

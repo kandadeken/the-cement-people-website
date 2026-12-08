@@ -165,6 +165,10 @@ function supabaseApi(){
     setNotice:a=>sb.rpc("set_site_notice",a).then(out),
     recordBackup:a=>sb.rpc("record_backup_event",a).then(out),
     webStatus:()=>sb.rpc("website_status").then(out),
+    // Catalogue publishing, preview test (20261207190000): where a release is
+    // on its way (building, unresolved, flagged), and the owner's restore.
+    publishState:()=>sb.rpc("site_publish_state").then(out),
+    restorePublish:()=>sb.rpc("restore_published_site").then(out),
     // R1: money accounts. money_overview gives one day: each account's book
     // balance, the day's entries, the categories and the accounts. Each
     // recording call takes a request id, made once when the form opens and
@@ -2360,12 +2364,17 @@ $("#bulkSave").addEventListener("click",async()=>{
 async function showWebsite(){
   view("#webV","catalogue");["#wMsg","#wPubMsg","#wRelMsg","#nMsg2","#bkMsg","#wErr"].forEach(e=>$(e).textContent="");
   show("#wPrev",false);BACK=null;show("#wBackBox",false);
-  let pv,rels;
-  try{[WEB,pv,rels]=await Promise.all([api.webStatus(),api.preview(),api.releases({p_limit:30})]);}
+  let pv,rels,pub;
+  try{[WEB,pv,rels,pub]=await Promise.all([api.webStatus(),api.preview(),api.releases({p_limit:30}),
+    api.publishState?api.publishState().catch(()=>null):null]);}
   catch(err){return readFailed(err,"#wMsg");}
   const L=WEB.live;
-  $("#wLive").textContent=L?`thecementpeople.com shows release ${L.release_no} (since ${noteTime(L.since)}): ${L.note}`:"No release recorded yet.";
-  $("#wWait").textContent=WEB.waiting?`Release ${WEB.waiting.release_no} is waiting to go to the website (${WEB.waiting.note}).`:"";
+  // Since the preview test publish (20261207190000) this database publishes
+  // to the preview site only; thecementpeople.com comes later, separately.
+  const where=pub&&pub.target==="preview"?"The preview site (kandadeken.github.io)":"thecementpeople.com";
+  $("#wLive").textContent=L?`${where} shows release ${L.release_no} (since ${noteTime(L.since)}): ${L.note}`:"No release recorded yet.";
+  $("#wWait").textContent=WEB.waiting&&!(pub&&pub.in_flight)?`Release ${WEB.waiting.release_no} is waiting to go to the website (${WEB.waiting.note}).`:"";
+  renderPublishState(pub);
   // Changes waiting: the database's own list (drafts against the live release).
   const ch=pv.changes||[];
   $("#wChanges").innerHTML=ch.length?ch.map(c=>`<div class="dk-hrow"><span><b>${esc(c.name)}</b> · ${esc(FIELD[c.field]||c.field)}</span>
@@ -2374,6 +2383,25 @@ async function showWebsite(){
   show("#wPubBox",isOwner()&&ch.length>0);WEB.preview=pv.catalogue;
   $("#wNote").value=$("#wNote").value||"";
   renderReleases(rels);renderNotice();renderBackups();
+}
+// Publishing (preview test): the release on its way, in plain words. A
+// timeout is flagged and publishing pauses; the owner may then put the
+// previous release back (the database confirms it from the site).
+const PUB_WORD={building:"is being built and checked for",unresolved:"is published but not yet confirmed on"};
+function renderPublishState(pub){
+  const box=$("#wPubState");if(!box)return;
+  const f=pub&&pub.in_flight,last=pub&&pub.last;let html="";
+  if(f){
+    html+=`<p class="dk-help"><b>Release ${f.release_no} ${PUB_WORD[f.status]||f.status} the preview site.</b> ${esc(f.note||"")}`
+      +(f.run_url?` <a href="${esc(f.run_url)}" target="_blank" rel="noopener">See the build</a>`:"")+`</p>`;
+    if(f.flagged)html+=`<p class="dk-flag">Not confirmed in time: the preview may show release ${f.release_no} while invoices still use the previous prices. Publishing is paused until it is confirmed or the previous release is back.</p>`
+      +(isOwner()&&!f.restore_requested?`<button type="button" id="wRestore" class="dk-btn">Restore the previous release</button>`:"");
+  }else if(last&&last.status==="failed"){
+    html+=`<p class="dk-help">Release ${last.release_no} was not published: ${esc(last.note||"")}`+(last.run_url?` <a href="${esc(last.run_url)}" target="_blank" rel="noopener">See the build</a>`:"")+`</p>`;
+  }
+  box.innerHTML=html;
+  const b=$("#wRestore");if(b)b.onclick=async()=>{busy(b,true,"Restoring…");
+    try{await api.restorePublish();await showWebsite();}catch(err){catFailed(err,"#wMsg");busy(b,false);}};
 }
 // Preview: the price list as the release would hold it, on a phone-width
 // card (listed products only; hidden prices and availability as customers
@@ -2461,7 +2489,11 @@ async function showWebAlerts(){
   let w;try{w=await api.webStatus();}catch(err){return;}   // Home's figures matter more; this card just stays hidden
   const rows=[];
   if(+w.draft_count)rows.push(`<a class="dk-hrow" href="#/website"><b>${w.draft_count} catalogue ${+w.draft_count===1?"change":"changes"} not yet published</b><small>Review and publish</small></a>`);
-  if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>Publishing to the website arrives in the next update</small></a>`);
+  let pub=null;if(api.publishState){try{pub=await api.publishState();}catch(e){}}
+  const fl=pub&&pub.in_flight;
+  if(fl&&fl.flagged)rows.push(`<a class="dk-hrow warn" href="#/website"><b>Release ${fl.release_no} is not confirmed: publishing is paused</b><small>Check the Website tab</small></a>`);
+  else if(fl)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${fl.release_no} is on its way to the preview site</b><small>${esc(fl.note||"")}</small></a>`);
+  else if(w.waiting)rows.push(`<a class="dk-hrow" href="#/website"><b>Release ${w.waiting.release_no} is waiting</b><small>${pub&&pub.connected?"Publishing to the preview site starts within two minutes":"Publishing to the website arrives in the next update"}</small></a>`);
   if(w.notice&&w.notice.showing)rows.push(`<a class="dk-hrow" href="#/website"><b>A notice is switched on</b><small>“${esc(w.notice.message)}” · not on the website until the next update</small></a>`);
   (w.backup_warnings||[]).forEach(t=>rows.push(`<a class="dk-hrow warn" href="#/website"><b>${esc(t)}</b><small>Backup records</small></a>`));
   $("#hWebRows").innerHTML=rows.join("");show("#hWeb",rows.length>0);

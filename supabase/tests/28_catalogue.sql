@@ -398,11 +398,19 @@ select tcp_test.ok(not exists (select 1 from pg_proc where proname in ('claim_si
                    'confirm_site_release', 'release_for_build', 'save_product')), 'K1 no publishing or direct-price function');
 select tcp_test.ok(not exists (select 1 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'tcp_private'::regnamespace)
                      and p.proname not like 'guard%' and p.prosrc ~ $re$status\s*=\s*'(building|live|unresolved|failed)'$re$
-                     and p.prosrc ~* 'update\s+public\.site_publish_requests'), 'K2 no function moves a request past queued');
+                     and p.prosrc ~* 'update\s+public\.site_publish_requests'
+                     -- Since 20261207190000 the preview test publish moves requests, through
+                     -- these functions only (test 45); they can only publish to the preview.
+                     -- (restore_published_site only reads an unresolved request and notes the
+                     -- restore; its status changes in observe_site_publish.)
+                     and p.proname not in ('begin_site_publish', 'confirm_site_publish', 'observe_site_publish',
+                                           'restore_published_site')),
+                   'K2 only the preview publishing steps move a request past queued');
 select tcp_test.ok(not exists (select 1 from pg_proc p where p.prosrc like '%tcp.catalogue_confirm%'
-                     and p.proname not in ('guard_live_catalogue', 'adopt_catalogue_baseline')
+                     and p.proname not in ('guard_live_catalogue', 'adopt_catalogue_baseline',
+                                           'confirm_site_publish')   -- since 20261207190000 (test 45)
                      and p.pronamespace in ('public'::regnamespace, 'tcp_private'::regnamespace)),
-                   'K3 only the one-time baseline may write live values');
+                   'K3 only the baseline and the confirmation step may write live values');
 set request.jwt.claim.sub = :owner;
 set role authenticated;
 select tcp_test.ok(not (public.website_status() ->> 'publishing_connected')::boolean, 'K4 the status says publishing is not connected');

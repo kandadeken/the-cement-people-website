@@ -104,8 +104,9 @@ psql -X -q -v ON_ERROR_STOP=1 -d "$DB" -f "$HERE/rollback/20261201120000_service
 # Exactly the eleven guards that existed before the migration remain, plus
 # those later migrations add with their own guard functions
 # (tcp_private.backup_start_log, 20261202170000).
-# R1's four tables (20261207140000) guard themselves too, like the catalogue's.
-ORIGINAL="public.audit_log public.backup_events public.catalogue_draft_edits public.catalogue_releases public.credit_note_cancellations public.credit_note_lines public.credit_notes public.expense_categories public.money_accounts public.money_movements public.payment_accounts public.price_changes public.site_notice_changes tcp_private.backup_start_log tcp_private.feature_switch_changes tcp_private.feature_switches"
+# R1's four tables (20261207140000) and the publish settings (20261207190000)
+# guard themselves too, like the catalogue's.
+ORIGINAL="public.audit_log public.backup_events public.catalogue_draft_edits public.catalogue_releases public.credit_note_cancellations public.credit_note_lines public.credit_notes public.expense_categories public.money_accounts public.money_movements public.payment_accounts public.price_changes public.site_notice_changes tcp_private.backup_start_log tcp_private.feature_switch_changes tcp_private.feature_switches tcp_private.site_publish_settings"
 guarded=$(q "select string_agg(format('%I.%I', n.nspname, c.relname), ' ' order by n.nspname, c.relname)
                from pg_class c join pg_namespace n on n.oid = c.relnamespace
               where n.nspname in ('public', 'tcp_private') and c.relkind in ('r', 'p')

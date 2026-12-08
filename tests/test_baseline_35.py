@@ -45,7 +45,9 @@ def test_b01_steppers_typed_quantity_and_totals(short):
 
 
 def test_b02_search_filters(short):
-    assert [(r["name"], r["price"]) for r in short.search_rows] == [("Dzata 42.5R", money(110))]
+    # The price comes from the baseline, so a release build (which writes the
+    # baseline from the release) checks the release's own Dzata price.
+    assert [(r["name"], r["price"]) for r in short.search_rows] == [("Dzata 42.5R", money(BY_ID["c3"]["price"]))]
     assert short.rows_after_clearing_search == len(PRODUCTS)
 
 

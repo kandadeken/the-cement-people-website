@@ -203,6 +203,54 @@ Function secret), the build reads exactly that release, and the database
 confirms it from the live site's `release.json` before any live price
 changes. Its set-up steps will be written here with pull request 2.
 
+### Preview test publishing (7 December 2026)
+
+Before thecementpeople.com, prices publish to the noindex preview site
+`kandadeken.github.io` only (migration `20261207190000_preview_publish.sql`).
+The design changed from the Edge Function above: the database's scheduled job
+`tcp-site-publish` (pg_cron, every 2 minutes) does the work itself with
+pg_net, and sends the release's exact text in the build request, so nothing
+new is readable from outside.
+
+1. Daniel creates a fine-grained GitHub token: repository access
+   `kandadeken/kandadeken.github.io` only, permission Actions read and write,
+   nothing else. He stores it in tcp-test's Vault (SQL editor):
+   `select vault.create_secret('<token>', 'tcp_preview_dispatch_token');`
+   Claude never sees it. Without it, nothing is sent and the Back Office says
+   publishing is not connected.
+2. Merge order: this website pull request first (the preview's workflow uses
+   `web/scripts/release-to-data.mjs` from main), then the preview repository's
+   workflows.
+3. In the preview repository: Settings → Pages → Source → "GitHub Actions".
+   The workflow deploys with GitHub Pages' own deployment, which fails the
+   run if Pages fails (a push made with a workflow's token would not start a
+   branch-based Pages build).
+4. The job sends a release to the workflow; the workflow checks the
+   fingerprint, builds, runs every website test, and deploys. The job then
+   reads `https://kandadeken.github.io/release.json` (a fresh address every
+   time, so never a cached copy); only when it shows the release's
+   fingerprint does the release go live in the database.
+5. An unclear answer from GitHub to a start (a 5xx, a timeout, no answer) is
+   not a refusal: the release goes "unresolved" and publishing pauses until
+   the run or the site is checked. A failed build only fails the release once
+   a site read asked after the build finished shows the previous release.
+6. If the release isn't confirmed within 30 minutes, it stays "unresolved", is
+   flagged on Home and the Website tab, and no other release is sent until it
+   is confirmed or the owner presses "Restore the previous release". A restore
+   is decided by its own run: nothing is confirmed or failed while it is
+   pending; once it has finished, a site read asked after it decides. A
+   refused restore, or one that never starts within 30 minutes, can be tried
+   again.
+
+Test switches (owner, SQL editor or the function `set_publish_test`):
+`select set_publish_test(true);` makes the next build fail at its checks;
+`select set_publish_test(false, 40);` stops the database reading the site for
+40 minutes, to imitate a lost confirmation (up to 360; 0 ends it).
+
+Removing it, before any release has been sent: run
+`supabase/rollback/20261207190000_preview_publish_remove.sql` (test 46 checks
+it, and it refuses once a release has been sent).
+
 Removing pull request 1, should it ever be needed before any release has
 gone live: run `supabase/rollback/20261128120000_catalogue_pr1_remove.sql`
 in the SQL editor (test 30 checks it puts everything back).
