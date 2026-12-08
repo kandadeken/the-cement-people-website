@@ -208,7 +208,7 @@ changes. Its set-up steps will be written here with pull request 2.
 Before thecementpeople.com, prices publish to the noindex preview site
 `kandadeken.github.io` only (migration `20261207190000_preview_publish.sql`).
 The design changed from the Edge Function above: the database's scheduled job
-`tcp-site-publish` (pg_cron, every 2 minutes) does the work itself with
+`tcp-site-publish` (pg_cron, every 20 seconds since 8 Dec 2026; every 2 minutes before) does the work itself with
 pg_net, and sends the release's exact text in the build request, so nothing
 new is readable from outside.
 
@@ -246,6 +246,15 @@ Test switches (owner, SQL editor or the function `set_publish_test`):
 `select set_publish_test(true);` makes the next build fail at its checks;
 `select set_publish_test(false, 40);` stops the database reading the site for
 40 minutes, to imitate a lost confirmation (up to 360; 0 ends it).
+
+Faster publishing (8 Dec 2026, migration
+`20261208150000_faster_publish_checks.sql`): the job runs every 20 seconds,
+and a price-only publish runs the price checks (`test_catalogue.py`,
+`test_seo.py`) instead of the whole website suite, whenever the website code
+it builds from has already passed the whole suite on GitHub (otherwise it
+runs the whole suite). The Back Office says "Queued. You can leave this
+page" and shows one of Live, Still checking or Needs attention. Undo the
+schedule with `supabase/rollback/20261208150000_faster_publish_checks_remove.sql`.
 
 Removing it, before any release has been sent: run
 `supabase/rollback/20261207190000_preview_publish_remove.sql` (test 46 checks

@@ -205,7 +205,7 @@ removed from an invoice mid-issue). So a pass means the locks work.
   actually changed.
 - **thecementpeople.com doesn't read from here yet.** Since the preview test
   (7 Dec 2026) a published release goes to the noindex preview site
-  `kandadeken.github.io` only: every two minutes a scheduled job sends the
+  `kandadeken.github.io` only: every 20 seconds a scheduled job sends the
   release itself to the preview's GitHub build, and confirms it from the
   preview's `release.json` before any live price changes. Publishing to
   thecementpeople.com is a separate, later step.
