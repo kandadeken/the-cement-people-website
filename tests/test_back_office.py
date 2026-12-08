@@ -4261,3 +4261,82 @@ def test_w01_publish_state_and_restore(browser):
     assert page2.locator("#wRestore").count() == 0
     assert not errors and not errors2
 
+
+
+#   W02  faster publishing (8 Dec 2026): with publishing connected, Publish
+#        says "queued, you can leave this page"; coming back shows one plain
+#        state: Live (with the time), or Needs attention when a release failed;
+#        a release on its way says "Still checking"
+def test_w02_publish_states(browser):
+    page, errors = _bo(browser, seed=MIX)
+    page.evaluate("() => { __db.pub = {connected: true}; }")
+    page.evaluate("location.hash = '#/catalogue'"); _cat_loaded(page)
+    _open_prod(page, "c1")
+    page.fill("#pPrice", "78"); page.fill("#pWhy", "Supplier increase"); page.click("#pSave")
+    page.wait_for_function("document.querySelector('#catRows').textContent.includes('GH₵78.00')")
+    page.click("#catToWeb")
+    page.wait_for_selector("#wPubBox:not([hidden])")
+    page.fill("#wNote", "Supacem up")
+    page.click("#wPublish")
+    page.wait_for_function("document.querySelector('#wPubMsg').textContent.startsWith('Release 2 queued')")
+    assert "You can leave this page" in page.text_content("#wPubMsg")
+    assert page.text_content("#wWait").startswith("Queued: release 2")
+    # Still checking: a release on its way.
+    page.evaluate("""() => { __db.pub = {connected: true, in_flight: {release_no: 2, status: 'building', flagged: false,
+        note: 'Building on the preview site'}}; }""")
+    page.evaluate("location.hash = '#/'"); page.evaluate("location.hash = '#/website'")
+    page.wait_for_function("document.querySelector('#wPubState').textContent.includes('Still checking: release 2')")
+    assert "Invoices keep today's prices until it is confirmed" in page.text_content("#wPubState")
+    assert page.text_content("#wWait") == ""
+    # Live, with the time.
+    page.evaluate("""() => { __db.pub = {connected: true, in_flight: null,
+        last: {release_no: 2, status: 'live', finished_at: new Date().toISOString(), note: 'Confirmed'}}; }""")
+    page.evaluate("location.hash = '#/'"); page.evaluate("location.hash = '#/website'")
+    page.wait_for_function("document.querySelector('#wPubState').textContent.includes('Live: release 2 was confirmed')")
+    # Needs attention: the last release failed.
+    page.evaluate("""() => { __db.pub = {connected: true, in_flight: null,
+        last: {release_no: 3, status: 'failed', note: 'The build stopped (failure); the site still shows the previous release'}}; }""")
+    page.evaluate("location.hash = '#/'"); page.evaluate("location.hash = '#/website'")
+    page.wait_for_function("document.querySelector('#wPubState').textContent.includes('Needs attention: release 3 was not published')")
+    assert "the changes are still waiting" in page.text_content("#wPubState")
+    assert not errors
+
+
+#   W03  staying on the Website tab while a release goes Queued -> Live: the
+#        refresh alone moves it on, and nothing out of date is left on screen
+#        (no "queued" message, no changes waiting, no Publish box); a typed
+#        note in an open form survives the refresh while still queued
+def test_w03_queued_to_live_without_leaving_the_tab(browser):
+    page, errors = _bo(browser, seed=MIX)
+    page.evaluate("() => { __db.pub = {connected: true}; window.__pubRefreshMs = 300; }")
+    page.evaluate("location.hash = '#/catalogue'"); _cat_loaded(page)
+    _open_prod(page, "c1")
+    page.fill("#pPrice", "78"); page.fill("#pWhy", "Supplier increase"); page.click("#pSave")
+    page.wait_for_function("document.querySelector('#catRows').textContent.includes('GH₵78.00')")
+    page.click("#catToWeb")
+    page.wait_for_selector("#wPubBox:not([hidden])")
+    page.fill("#wNote", "Supacem up")
+    page.click("#wPublish")
+    page.wait_for_function("document.querySelector('#wPubMsg').textContent.startsWith('Release 2 queued')")
+    # A refresh while nothing has moved on keeps the message.
+    page.wait_for_timeout(900)
+    assert page.text_content("#wPubMsg").startswith("Release 2 queued")
+    assert page.text_content("#wWait").startswith("Queued: release 2")
+    # Still checking, then live: what the database does, done in the stand-in.
+    page.evaluate("""() => { __db.pub = {connected: true, in_flight: {release_no: 2, status: 'building', flagged: false,
+        note: 'Building on the preview site'}}; __db.cat.requests.find(r => r.release_no === 2).status = 'building'; }""")
+    page.wait_for_function("document.querySelector('#wPubState').textContent.includes('Still checking: release 2')")
+    assert page.text_content("#wPubMsg") == "" and page.text_content("#wWait") == ""
+    # (Confirming applies the drafts to the products, as the database does.)
+    page.evaluate("""() => { const c = __db.cat; c.requests.find(r => r.release_no === 2).status = 'live'; c.live = 2;
+        Object.entries(c.drafts).forEach(([id, d]) => { if ('price' in d) __db.products.find(p => p.id === +id).current_price = d.price; });
+        c.drafts = {};
+        __db.pub = {connected: true, in_flight: null, last: {release_no: 2, status: 'live', finished_at: new Date().toISOString()}}; }""")
+    page.wait_for_function("document.querySelector('#wPubState').textContent.includes('Live: release 2 was confirmed')")
+    page.wait_for_function("document.querySelector('#wChanges').textContent.includes('No changes waiting')")
+    assert page.text_content("#wPubMsg") == "" and page.text_content("#wWait") == ""
+    assert page.locator("#wPubBox").is_hidden()
+    assert "shows release 2" in page.text_content("#wLive")
+    page.wait_for_function("document.querySelector('#wRels').textContent.includes('On the website')")
+    assert not page.locator("#wPubState", has_text="Queued").count()
+    assert not errors
