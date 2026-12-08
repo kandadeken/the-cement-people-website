@@ -2369,15 +2369,21 @@ async function showWebsite(){
     api.publishState?api.publishState().catch(()=>null):null]);}
   catch(err){return readFailed(err,"#wMsg");}
   renderPublishLines(pub);
-  // Changes waiting: the database's own list (drafts against the live release).
+  renderChanges(pv);
+  $("#wNote").value=$("#wNote").value||"";
+  renderReleases(rels);renderNotice();renderBackups();
+}
+// Changes waiting: the database's own list (drafts against the live release).
+function renderChanges(pv){
   const ch=pv.changes||[];
   $("#wChanges").innerHTML=ch.length?ch.map(c=>`<div class="dk-hrow"><span><b>${esc(c.name)}</b> · ${esc(FIELD[c.field]||c.field)}</span>
     <small>${esc(valText(c.field,c.old))} → <b>${esc(valText(c.field,c.new))}</b></small></div>`).join("")
     :`<p class="dk-help">No changes waiting. Draft changes in Products first.</p>`;
   show("#wPubBox",isOwner()&&ch.length>0);WEB.preview=pv.catalogue;
-  $("#wNote").value=$("#wNote").value||"";
-  renderReleases(rels);renderNotice();renderBackups();
 }
+// One line saying where publishing stands, to notice when it moves on.
+function pubSig(w,p){const f=p&&p.in_flight,l=p&&p.last;
+  return JSON.stringify([w.live&&w.live.release_no,w.waiting&&w.waiting.release_no,f&&[f.release_no,f.status,f.flagged,f.restore_requested],l&&[l.release_no,l.status]]);}
 // The lines at the top of the Website tab: what the site shows, what is
 // queued, and the publishing state. Also used by the 20-second refresh,
 // which touches nothing else on the tab (open forms stay as they are).
@@ -2428,11 +2434,17 @@ function watchPublish(on){
   PUB_TIMER=setTimeout(async()=>{
     if(!(location.hash||"").startsWith("#/website"))return;
     let w,p;try{[w,p]=await Promise.all([api.webStatus(),api.publishState()]);}catch(e){return watchPublish(true);}
-    const was=WEB.live&&WEB.live.release_no;WEB=Object.assign(WEB,w);renderPublishLines(p);
-    // Once a release goes live, the release list and "changes waiting" change too.
-    if((WEB.live&&WEB.live.release_no)!==was||!(p&&(p.in_flight||WEB.waiting)))
-      api.releases({p_limit:30}).then(renderReleases).catch(()=>{});
-  },20000);
+    const was=pubSig(WEB,WEB.pub);WEB=Object.assign(WEB,w);
+    // When publishing has moved on (queued -> checking -> live or needs
+    // attention), the message from pressing Publish is out of date, and the
+    // changes waiting and the release list may have changed too: redraw
+    // them. Open forms (a note being typed, "Bring this back") are left alone.
+    if(pubSig(WEB,p)!==was){
+      $("#wPubMsg").textContent="";
+      Promise.all([api.preview(),api.releases({p_limit:30})]).then(([pv,rels])=>{renderChanges(pv);renderReleases(rels);}).catch(()=>{});
+    }
+    renderPublishLines(p);
+  },window.__pubRefreshMs||20000);
 }
 // Preview: the price list as the release would hold it, on a phone-width
 // card (listed products only; hidden prices and availability as customers
