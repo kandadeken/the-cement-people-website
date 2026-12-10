@@ -1,0 +1,340 @@
+# =============================================================================
+# Publish a price release to thecementpeople.com  (BUILT, SWITCHED OFF)
+# =============================================================================
+# "TCP Live Price Publishing - Plan" (8 Dec 2026), agreed with ChatGPT and
+# Daniel. The same route the preview test proved (kandadeken.github.io,
+# publish-preview.yml, all four cases passed on 8 Dec 2026), deploying to the
+# live site instead.
+#
+# OFF until the switch-on (plan, steps 3-5). It refuses to run unless BOTH:
+#   - the repository variable TCP_LIVE_PUBLISHING is "true", and
+#   - the request's publisher name equals the repository variable
+#     TCP_LIVE_PUBLISHER (the same name is kept in production's database).
+# Only the production database holds a key that can start it
+# (tcp_live_dispatch_token in its Vault). tcp-test publishes to the preview.
+#
+# Steps:
+#   build job
+#   1. the switch and the publisher name; the release text against its
+#      fingerprint;
+#   2. the site's price list from the release (web/scripts/release-to-data.mjs);
+#   3. build exactly as "Astro publishing" does (same Back Office settings),
+#      the production-safety check, then tests. Price checks only when ALL
+#      hold, else the whole suite (the preview's rule, ChatGPT's review):
+#        * a publish, not a restore;
+#        * the release has the same "shape" (catalogue minus prices) as the
+#          release recorded on the branch "live-release";
+#        * the website code is that recorded deployment's commit;
+#        * that commit passed "Build, check and package the Astro site".
+#   4. add release.json (release, fingerprint, shape, commit) and package.
+#   deploy job
+#   5. wait its turn (web/scripts/turnstile.mjs): earlier publish-live and
+#      Astro publishing runs finish first. No concurrency group here: GitHub's
+#      keeps only one waiting run and would drop a waiting price publish or
+#      restore.
+#   6. stop if the website code on main changed since the build (deploying
+#      would take the site back to older code); the database then reports the
+#      release as not published and the owner publishes again;
+#   7. deploy with GitHub Pages' own deployment (fails the run if Pages fails);
+#   8. record what was deployed on "live-release": the three data files the
+#      site was built from and release.json. Only public things: listed
+#      products, prices on show, names, units, photos. "Astro publishing"
+#      builds code changes with these files, so a code change never brings
+#      back old prices.
+#   The production database then reads https://thecementpeople.com/release.json
+#   and confirms the release only when it shows this fingerprint.
+# =============================================================================
+name: Publish a release to thecementpeople.com
+run-name: Live release ${{ inputs.release_no }} (${{ inputs.mode }}) [${{ inputs.request_ref }}]
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_no:
+        description: Release number (set by the production database)
+        required: true
+        type: string
+      fingerprint:
+        description: The release's sha256 fingerprint (set by the production database)
+        required: true
+        type: string
+      release_text:
+        description: The release itself, as the exact text that was fingerprinted
+        required: true
+        type: string
+      request_ref:
+        description: The database's reference for this publish
+        required: true
+        type: string
+      mode:
+        description: publish a new release, or restore the previous one
+        type: choice
+        options: [publish, restore]
+        default: publish
+      fail_at:
+        description: Test switch - stop at the safety checks
+        type: choice
+        options: [none, checks]
+        default: none
+      publisher:
+        description: The production database's publisher name
+        required: true
+        type: string
+
+permissions:
+  contents: write   # record the deployment on the branch live-release
+  pages: write      # deploy to GitHub Pages
+  id-token: write   # required by GitHub's Pages deployment
+  actions: read     # see which other publishing runs are still going
+
+jobs:
+  build:
+    name: Build, check and test the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The same Back Office settings as "Astro publishing": the whole site is
+    # deployed, Back Office included, and must be built the same way.
+    env:
+      PUBLIC_SUPABASE_URL: ${{ vars.TCP_SUPABASE_URL }}
+      PUBLIC_SUPABASE_ANON_KEY: ${{ vars.TCP_SUPABASE_ANON_KEY }}
+      PUBLIC_TCP_EMAIL_CODE: ${{ vars.TCP_EMAIL_CODE }}
+    outputs:
+      site_commit: ${{ steps.site.outputs.commit }}
+    steps:
+      # Inputs are read from the environment, never pasted into a script,
+      # so nothing in them can run as a command.
+      - name: Live publishing must be switched on, and the request must come from production
+        env:
+          SWITCH: ${{ vars.TCP_LIVE_PUBLISHING }}
+          WANT: ${{ vars.TCP_LIVE_PUBLISHER }}
+          GOT: ${{ inputs.publisher }}
+        run: |
+          [ "$SWITCH" = "true" ] || { echo "::error::Live price publishing is switched off (TCP_LIVE_PUBLISHING is not \"true\"). Nothing was built."; exit 1; }
+          [ -n "$WANT" ] && [ "$GOT" = "$WANT" ] || { echo "::error::This request does not carry production's publisher name. Nothing was built."; exit 1; }
+          echo "Live publishing is on and the request comes from production."
+
+      - name: Check out the website (main)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Note the website commit this is built from
+        id: site
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the release against its fingerprint
+        env:
+          RELEASE_NO: ${{ inputs.release_no }}
+          FINGERPRINT: ${{ inputs.fingerprint }}
+          RELEASE_TEXT: ${{ inputs.release_text }}
+          REQUEST_REF: ${{ inputs.request_ref }}
+        run: |
+          [[ "$RELEASE_NO" =~ ^[0-9]{1,6}$ ]] || { echo "::error::Bad release number"; exit 1; }
+          [[ "$FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Bad fingerprint"; exit 1; }
+          [[ "$REQUEST_REF" =~ ^tcp-live-publish-[0-9]+(-restore-[0-9]+)?$ ]] || { echo "::error::Bad request reference"; exit 1; }
+          node -e '
+            const { createHash } = require("node:crypto");
+            const text = process.env.RELEASE_TEXT;
+            const got = createHash("sha256").update(text, "utf8").digest("hex");
+            if (got !== process.env.FINGERPRINT) { console.error("::error::The release text does not match its fingerprint"); process.exit(1); }
+            const r = JSON.parse(text);
+            if (r.release !== Number(process.env.RELEASE_NO)) { console.error("::error::The release text is a different release"); process.exit(1); }
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/release-in.json", JSON.stringify({
+              release_no: r.release, fingerprint: process.env.FINGERPRINT, catalogue: r.catalogue }));
+            console.log(`Release ${r.release} checked: ${r.catalogue.products.length} products, fingerprint ${got.slice(0, 12)}…`);
+          '
+
+      # The catalogue with every price taken out, fingerprinted: two releases
+      # with the same shape differ in prices only. Reveals no price.
+      - name: Work out the release's shape (everything except prices)
+        id: shape
+        run: |
+          node -e '
+            const { createHash } = require("node:crypto");
+            const c = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/release-in.json", "utf8")).catalogue;
+            const bare = { ...c, products: c.products.map(({ price, ...rest }) => rest) };
+            const shape = createHash("sha256").update(JSON.stringify(bare), "utf8").digest("hex");
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `shape=${shape}\n`);
+            console.log("Shape " + shape.slice(0, 12) + "…");
+          '
+
+      - name: Write the price list from the release
+        run: node web/scripts/release-to-data.mjs "$RUNNER_TEMP/release-in.json"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the site (the data checks run first)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check the build is safe for thecementpeople.com
+        working-directory: web
+        run: node scripts/check-build.mjs
+
+      - name: Test switch - stop at the checks
+        if: inputs.fail_at == 'checks'
+        run: |
+          echo "::error::Test switch: stopping at the safety checks, as asked. Nothing is published; the site keeps the previous release."
+          exit 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+
+      # Only Playwright's own browser is downloaded; Ubuntu's system libraries
+      # only if that browser will not start (they once took 11 minutes).
+      - name: Install the test tools and browser
+        run: |
+          pip install -r tests/requirements.txt
+          python -m playwright install chromium
+          if python -c "from playwright.sync_api import sync_playwright as sp; p = sp().start(); p.chromium.launch().close(); p.stop()"; then
+            echo "The browser starts with the runner's own libraries."
+          else
+            echo "The browser needs system libraries: installing them."
+            python -m playwright install-deps chromium
+          fi
+
+      - name: Serve the build locally
+        run: |
+          python -m http.server 4321 --bind 127.0.0.1 --directory web/dist > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4321/ > /dev/null && exit 0; sleep 1; done
+          echo "Local server did not start"; cat server.log; exit 1
+
+      # Price checks or the whole suite? See step 3 at the top. What the live
+      # site was last deployed with is recorded on live-release.
+      - name: Choose the tests (price checks, or the whole suite)
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          SHAPE: ${{ steps.shape.outputs.shape }}
+          SHA: ${{ steps.site.outputs.commit }}
+        run: |
+          prev=$(git show origin/live-release:release.json 2>/dev/null || echo '{}')
+          prev_shape=$(echo "$prev" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).shape||"")}catch{console.log("")}})')
+          prev_commit=$(echo "$prev" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).site_commit||"")}catch{console.log("")}})')
+          checked=$(gh api "repos/${{ github.repository }}/commits/$SHA/check-runs?check_name=Build,%20check%20and%20package%20the%20Astro%20site" \
+                     --jq '[.check_runs[] | select(.status == "completed") | .conclusion] | first // "none"' 2>/dev/null || echo "none")
+          why=""
+          [ "$MODE" = "publish" ] || why="$why a restore;"
+          [ -n "$prev_shape" ] && [ "$prev_shape" = "$SHAPE" ] || why="$why more than prices changed (or no recorded release);"
+          [ "$prev_commit" = "$SHA" ] || why="$why the website code changed since the last deployment;"
+          [ "$checked" = "success" ] || why="$why the website commit has no passing full-suite check ($checked);"
+          if [ -z "$why" ]; then
+            echo "Prices only, same fully tested website code ($SHA): running the price checks."
+            echo "tests=tests/test_catalogue.py tests/test_seo.py" >> "$GITHUB_OUTPUT"
+          else
+            echo "Running the whole suite:$why"
+            echo "tests=tests" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test this build (price checks or the whole suite, as chosen)
+        env:
+          TCP_SITE_URL: http://127.0.0.1:4321/
+          TESTS: ${{ steps.scope.outputs.tests }}
+        run: python -m pytest $TESTS -q
+
+      - name: Keep screenshots and traces from failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-publish-test-failures-${{ github.run_id }}
+          path: tests/output/
+          if-no-files-found: ignore
+
+      - name: Add release.json, and keep the record for live-release
+        env:
+          RELEASE_NO: ${{ inputs.release_no }}
+          FINGERPRINT: ${{ inputs.fingerprint }}
+          REQUEST_REF: ${{ inputs.request_ref }}
+          MODE: ${{ inputs.mode }}
+          SHAPE: ${{ steps.shape.outputs.shape }}
+          SITE_COMMIT: ${{ steps.site.outputs.commit }}
+        run: |
+          node -e '
+            require("node:fs").writeFileSync("web/dist/release.json", JSON.stringify({
+              release_no: Number(process.env.RELEASE_NO), fingerprint: process.env.FINGERPRINT,
+              mode: process.env.MODE, request_ref: process.env.REQUEST_REF, shape: process.env.SHAPE,
+              site_commit: process.env.SITE_COMMIT, built_at: new Date().toISOString() }, null, 2) + "\n");
+          '
+          mkdir -p "$RUNNER_TEMP/record/web/src/data" "$RUNNER_TEMP/record/tests/baseline"
+          cp web/src/data/products.json web/src/data/categories.json "$RUNNER_TEMP/record/web/src/data/"
+          cp tests/baseline/products.json "$RUNNER_TEMP/record/tests/baseline/"
+          cp web/dist/release.json "$RUNNER_TEMP/record/"
+          cat web/dist/release.json
+
+      - name: Package the site for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+      - name: Keep the record for the deploy job
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-record-${{ github.run_id }}
+          path: ${{ runner.temp }}/record/
+          retention-days: 30
+
+  deploy:
+    name: Deploy to thecementpeople.com and record it
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the website (for its scripts and the record)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A failed or unreadable answer from GitHub is never taken as "nothing
+      # is running": the script waits and asks again, then stops.
+      - name: Wait for earlier publishing runs to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at)
+          bash web/scripts/wait-turn.sh "${{ github.run_id }}" "$created" publish-live.yml astro-publish.yml
+
+      - name: Stop if the website code changed since the build
+        env:
+          BUILT: ${{ needs.build.outputs.site_commit }}
+        run: |
+          now=$(git ls-remote origin refs/heads/main | cut -f1)
+          [ "$now" = "$BUILT" ] || { echo "::error::The website code on main changed while this release was being built ($BUILT -> $now). Deploying it would put older code live. Nothing was deployed; publish the release again."; exit 1; }
+          echo "Main is still $BUILT."
+
+      - name: Deploy to GitHub Pages (fails the run if Pages fails)
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Fetch the record of this build
+        uses: actions/download-artifact@v4
+        with:
+          name: live-record-${{ github.run_id }}
+          path: ${{ runner.temp }}/record
+
+      # Only after a successful deployment: live-release holds what the site
+      # was built from. The script fetches the branch as it is NOW (an earlier
+      # publish may have recorded while this one waited) and retries if the
+      # push is refused.
+      - name: Record the deployment on live-release
+        env:
+          RELEASE_NO: ${{ inputs.release_no }}
+          MODE: ${{ inputs.mode }}
+          REQUEST_REF: ${{ inputs.request_ref }}
+        run: |
+          cp -a web/scripts/record-live.sh "$RUNNER_TEMP/record-live.sh"
+          bash "$RUNNER_TEMP/record-live.sh" "$RUNNER_TEMP/record" "Live: release $RELEASE_NO ($MODE) [$REQUEST_REF]"
