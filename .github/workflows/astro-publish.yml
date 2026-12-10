@@ -205,19 +205,14 @@ jobs:
           sparse-checkout: web/scripts
 
       # Earlier price publishes and restores go first (publish-live.yml has
-      # no concurrency group, so none of them is ever dropped).
+      # no concurrency group, so none of them is ever dropped). A failed
+      # answer from GitHub never counts as "none waiting" (wait-turn.sh).
       - name: Wait for earlier price publishes to finish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at)
-          for i in $(seq 1 160); do
-            gh api "repos/${{ github.repository }}/actions/workflows/publish-live.yml/runs?per_page=50" --jq '.workflow_runs' > "$RUNNER_TEMP/runs.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/runs.json"
-            if node web/scripts/turnstile.mjs "${{ github.run_id }}" "$created" < "$RUNNER_TEMP/runs.json"; then exit 0; fi
-            sleep 15
-          done
-          echo "::error::Still waiting for earlier price publishes after 40 minutes. Nothing was deployed."
-          exit 1
+          bash web/scripts/wait-turn.sh "${{ github.run_id }}" "$created" publish-live.yml
 
       # Never put old prices back: the release this build was made with must
       # be the one the live site serves (or neither has one yet).

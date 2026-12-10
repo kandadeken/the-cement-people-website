@@ -299,20 +299,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      # A failed or unreadable answer from GitHub is never taken as "nothing
+      # is running": the script waits and asks again, then stops.
       - name: Wait for earlier publishing runs to finish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at)
-          for i in $(seq 1 160); do
-            gh api "repos/${{ github.repository }}/actions/workflows/publish-live.yml/runs?per_page=50" > "$RUNNER_TEMP/a.json"
-            gh api "repos/${{ github.repository }}/actions/workflows/astro-publish.yml/runs?per_page=50" > "$RUNNER_TEMP/b.json"
-            node -e 'const f=require("node:fs"),t=process.env.RUNNER_TEMP;f.writeFileSync(t+"/runs.json",JSON.stringify([...JSON.parse(f.readFileSync(t+"/a.json")).workflow_runs,...JSON.parse(f.readFileSync(t+"/b.json")).workflow_runs]))'
-            if node web/scripts/turnstile.mjs "${{ github.run_id }}" "$created" < "$RUNNER_TEMP/runs.json"; then exit 0; fi
-            sleep 15
-          done
-          echo "::error::Still waiting for earlier publishing runs after 40 minutes. Nothing was deployed."
-          exit 1
+          bash web/scripts/wait-turn.sh "${{ github.run_id }}" "$created" publish-live.yml astro-publish.yml
 
       - name: Stop if the website code changed since the build
         env:
@@ -333,24 +327,14 @@ jobs:
           path: ${{ runner.temp }}/record
 
       # Only after a successful deployment: live-release holds what the site
-      # was built from. One commit per deployment, on a branch of its own.
+      # was built from. The script fetches the branch as it is NOW (an earlier
+      # publish may have recorded while this one waited) and retries if the
+      # push is refused.
       - name: Record the deployment on live-release
         env:
           RELEASE_NO: ${{ inputs.release_no }}
           MODE: ${{ inputs.mode }}
           REQUEST_REF: ${{ inputs.request_ref }}
         run: |
-          git config user.name "TCP live publish"
-          git config user.email "actions@users.noreply.github.com"
-          if git ls-remote --exit-code origin refs/heads/live-release > /dev/null; then
-            git checkout -q -B live-release origin/live-release
-          else
-            git checkout -q --orphan live-release
-            git rm -rq --cached . && git clean -fdxq -e .git
-          fi
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a "$RUNNER_TEMP/record/." .
-          git add -A
-          git commit -q -m "Live: release $RELEASE_NO ($MODE) [$REQUEST_REF]"
-          git push -q origin live-release
-          echo "Recorded release $RELEASE_NO on live-release."
+          cp -a web/scripts/record-live.sh "$RUNNER_TEMP/record-live.sh"
+          bash "$RUNNER_TEMP/record-live.sh" "$RUNNER_TEMP/record" "Live: release $RELEASE_NO ($MODE) [$REQUEST_REF]"

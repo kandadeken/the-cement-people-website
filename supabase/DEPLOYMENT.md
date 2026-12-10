@@ -281,6 +281,13 @@ What keeps old prices off the live site once it is on:
 - `publish-live.yml` has no concurrency group (GitHub keeps only one waiting
   run per group and would drop a waiting publish or restore); it waits its
   turn with the same script, and stops if main changed since its build.
+- Waiting (`web/scripts/wait-turn.sh`) never takes a failed or unreadable
+  answer from GitHub as "nothing is running": it asks again, then stops the
+  deploy after 40 minutes.
+- Recording (`web/scripts/record-live.sh`) fetches `live-release` as it is
+  just before recording (an earlier publish may have recorded while this one
+  waited), and retries if the push is refused. Tested with two publishes in a
+  row from copies made before either recorded.
 
 Switch-on, each a separate approval:
 1. The production Supabase project exists, the Back Office runs on it, and

@@ -153,3 +153,119 @@ def test_s01_code_merge_while_a_price_publish_is_waiting(tmp_path):
     later_publish = run(300, "in_progress", T2, "Live release 9 (publish)")
     code, out = turnstile(300, T2, [later_publish, run(200, "in_progress", T1, "Astro publishing")])
     assert code == 3 and "Astro publishing" in out
+
+
+# ---- wait-turn.sh: GitHub failing while a deploy waits (ChatGPT, 10 Dec) ------
+WAIT = ROOT / "web" / "scripts" / "wait-turn.sh"
+RECORD = ROOT / "web" / "scripts" / "record-live.sh"
+
+# A stand-in for the GitHub CLI: answers each call from a script of answers
+# ("fail", "junk", or a list of runs), one per call, the last one repeating.
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["FAKE_DIR"]
+n = int(open(d + "/calls").read()) if os.path.exists(d + "/calls") else 0
+open(d + "/calls", "w").write(str(n + 1))
+answers = json.load(open(d + "/answers.json"))
+a = answers[min(n, len(answers) - 1)]
+if a == "fail":
+    sys.stderr.write("HTTP 502: Bad Gateway"); sys.exit(1)
+if a == "junk":
+    print("<html>busy</html>"); sys.exit(0)
+print(json.dumps({"workflow_runs": a}))
+'''
+
+
+def wait_turn(tmp_path, answers, workflows=("publish-live.yml",), rounds=3):
+    (tmp_path / "gh").write_text(FAKE_GH)
+    (tmp_path / "gh").chmod(0o755)
+    (tmp_path / "answers.json").write_text(json.dumps(answers))
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "GH": str(tmp_path / "gh"), "FAKE_DIR": str(tmp_path),
+           "GITHUB_REPOSITORY": "kandadeken/the-cement-people-website", "TURN_ROUNDS": str(rounds), "TURN_SLEEP": "0"}
+    r = subprocess.run(["bash", str(WAIT), "200", T1, *workflows], capture_output=True, text=True, timeout=60, env=env)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_w01_github_failing_is_never_taken_as_clear(tmp_path):
+    code, out = wait_turn(tmp_path, ["fail"])
+    assert code == 1
+    assert "could not read the runs" in out and "not taking that as clear" in out and "Nothing was deployed" in out
+
+
+def test_w02_an_unreadable_answer_is_not_clear_either(tmp_path):
+    code, out = wait_turn(tmp_path, ["junk"])
+    assert code == 1 and "could not read the runs" in out
+
+
+def test_w03_github_recovers_and_the_queue_is_clear(tmp_path):
+    code, out = wait_turn(tmp_path, ["fail", []])
+    assert code == 0, out
+
+
+def test_w04_a_real_earlier_publish_is_waited_for(tmp_path):
+    earlier = [run(100, "in_progress", T0, "Live release 8")]
+    code, out = wait_turn(tmp_path, [earlier])
+    assert code == 1 and "Live release 8" in out
+    (tmp_path / "calls").unlink()
+    done = [dict(earlier[0], status="completed")]
+    assert wait_turn(tmp_path, [earlier, done])[0] == 0
+
+
+def test_w05_both_workflows_must_be_read(tmp_path):
+    # publish-live.yml reads its own runs and Astro publishing's: if the
+    # second list fails, the round is not clear.
+    code, out = wait_turn(tmp_path, [[], "fail"], workflows=("publish-live.yml", "astro-publish.yml"), rounds=1)
+    assert code == 1 and "astro-publish.yml" in out
+
+
+# ---- record-live.sh: two publishes in sequence (ChatGPT, 10 Dec) --------------
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+def record(clone, folder, message):
+    r = subprocess.run(["bash", str(RECORD), str(folder), message], cwd=clone, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+
+
+def make_record(folder, no, price):
+    (folder / "web" / "src" / "data").mkdir(parents=True)
+    (folder / "tests" / "baseline").mkdir(parents=True)
+    (folder / "web" / "src" / "data" / "products.json").write_text(json.dumps([{"id": "c3", "price": price}]))
+    (folder / "web" / "src" / "data" / "categories.json").write_text("{}")
+    (folder / "tests" / "baseline" / "products.json").write_text(json.dumps([{"id": "c3", "price": price}]))
+    release(folder / "release.json", no, (FP_A if no % 2 else FP_B))
+    return folder
+
+
+def test_r01_two_publishes_in_sequence_from_stale_copies(tmp_path):
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    seed = tmp_path / "seed"
+    git(tmp_path, "clone", "-q", str(origin), str(seed))
+    (seed / "README.md").write_text("site\n")
+    git(seed, "add", "-A")
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "main")
+    git(seed, "push", "-q", "origin", "HEAD:main")
+    # Both publish runs check the repository out BEFORE either records:
+    # neither copy knows live-release.
+    a, b = tmp_path / "a", tmp_path / "b"
+    git(tmp_path, "clone", "-q", str(origin), str(a))
+    git(tmp_path, "clone", "-q", str(origin), str(b))
+    code, out = record(a, make_record(tmp_path / "rec8", 8, 111), "Live: release 8")
+    assert code == 0, out
+    # The second publish waited its turn on its stale copy; it must still record.
+    code, out = record(b, make_record(tmp_path / "rec9", 9, 112), "Live: release 9")
+    assert code == 0, out
+    log = git(origin, "log", "--format=%s", "live-release").split("\n")
+    assert log[:2] == ["Live: release 9", "Live: release 8"]
+    assert json.loads(git(origin, "show", "live-release:release.json"))["release_no"] == 9
+    assert sorted(git(origin, "ls-tree", "-r", "--name-only", "live-release").split()) == [
+        "release.json", "tests/baseline/products.json", "web/src/data/categories.json", "web/src/data/products.json"]
+    # Main is untouched by recording.
+    assert git(origin, "log", "--format=%s", "main").split("\n")[0] == "main"
+    # The same release recorded again changes nothing.
+    c = tmp_path / "c"
+    git(tmp_path, "clone", "-q", str(origin), str(c))
+    code, out = record(c, make_record(tmp_path / "rec9b", 9, 112), "Live: release 9 again")
+    assert code == 0 and "already holds exactly this release" in out
