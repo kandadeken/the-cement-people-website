@@ -5,6 +5,13 @@
 --   Measured (reported): every case's real execution time, printed as a
 --   TIMING line. Over 300 ms is a warning to look into; only over 3 seconds
 --   fails, as that means something is badly wrong, not a slow machine.
+--   Steady measurement (10 Dec 2026, agreed with ChatGPT): on GitHub's
+--   runners the FIRST search timed ("common word") took 0.4 to 5 seconds
+--   while the same word later in the test ("common word, page 50") took
+--   about 0.1 s: a cold start (empty caches, the function prepared for the
+--   first time), not a slow search. So every case is run once untimed
+--   first, then timed three times, and the MIDDLE of the three is what is
+--   reported and judged. The limits are unchanged.
 --   A common word may use a full scan (Postgres rightly prefers it when a
 --   word is in a third of the notes), so its plan is not checked.
 \set QUIET on
@@ -57,7 +64,7 @@ begin
   end if;
 end $$;
 
-create temp table timings (name text, ms numeric, rows int, count int);
+create temp table timings (name text, ms numeric, rows int, count int, runs text);
 grant all on timings to authenticated;
 
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
@@ -67,22 +74,35 @@ declare
   c record;
   t0 timestamptz;
   r jsonb;
+  ms numeric[];
+  pass int;
 begin
-  for c in select * from (values
-      ('common word',                        'cement',          null,       null::uuid,                              null::date,    null::date,    0),
-      ('rare word',                          'zebrafinch',      null,       null,                                    null,          null,          0),
-      ('two words',                          'cement balance',  null,       null,                                    null,          null,          0),
-      ('author + dates + category',          null,              'payment',  '33333333-3333-3333-3333-333333333333', date '2026-03-01', date '2026-05-31', 0),
-      ('author + dates + category + word',   'cement',          'payment',  '33333333-3333-3333-3333-333333333333', date '2026-03-01', date '2026-05-31', 0),
-      ('common word, page 50',               'cement',          null,       null,                                    null,          null,          1470)
-    ) v(name, words, category, author, d_from, d_to, off) loop
-    t0 := clock_timestamp();
-    r := public.search_notes(c.words, c.category, c.author, c.d_from, c.d_to, false, c.off, 30);
-    insert into timings values (c.name, round(extract(epoch from clock_timestamp() - t0) * 1000, 1),
-                                jsonb_array_length(r -> 'rows'), (r ->> 'count')::int);
+  for pass in 0..3 loop
+    for c in select * from (values
+        ('common word',                        'cement',          null,       null::uuid,                              null::date,    null::date,    0),
+        ('rare word',                          'zebrafinch',      null,       null,                                    null,          null,          0),
+        ('two words',                          'cement balance',  null,       null,                                    null,          null,          0),
+        ('author + dates + category',          null,              'payment',  '33333333-3333-3333-3333-333333333333', date '2026-03-01', date '2026-05-31', 0),
+        ('author + dates + category + word',   'cement',          'payment',  '33333333-3333-3333-3333-333333333333', date '2026-03-01', date '2026-05-31', 0),
+        ('common word, page 50',               'cement',          null,       null,                                    null,          null,          1470)
+      ) v(name, words, category, author, d_from, d_to, off) loop
+      t0 := clock_timestamp();
+      r := public.search_notes(c.words, c.category, c.author, c.d_from, c.d_to, false, c.off, 30);
+      -- Pass 0 warms up and is not timed; passes 1 to 3 are timed.
+      if pass > 0 then
+        insert into timings values (c.name, round(extract(epoch from clock_timestamp() - t0) * 1000, 1),
+                                    jsonb_array_length(r -> 'rows'), (r ->> 'count')::int, null);
+      end if;
+    end loop;
   end loop;
 end $$;
 reset role;
+create temp table runs as select * from timings;
+truncate timings;
+insert into timings
+select name, percentile_disc(0.5) within group (order by ms), min(rows), min(count),
+       string_agg(ms::text, ', ' order by ms)
+  from runs group by name;
 
 -- Hard: the results are right.
 select tcp_test.ok((select count from timings where name = 'rare word') = 50
@@ -106,7 +126,7 @@ declare
   t record;
 begin
   for t in select * from timings loop
-    raise notice 'TIMING  % : % ms (% of % matches)%', rpad(t.name, 34), t.ms, t.rows, t.count,
+    raise notice 'TIMING  % : % ms, middle of % (% of % matches)%', rpad(t.name, 34), t.ms, t.runs, t.rows, t.count,
       case when t.ms > 300 then '  WARNING: over the 300 ms target, look into it' else '' end;
     if t.ms > 3000 then
       raise exception 'TEST FAILED: % took % ms, over 3 seconds', t.name, t.ms;
