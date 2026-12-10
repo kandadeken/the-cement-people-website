@@ -14,6 +14,13 @@
 --      catalogue the site shows; drafts stay waiting; once confirmed no price
 --      changes and nothing is recorded as a price change; replays and
 --      refusals.
+--   X. Only what the website shows is sent (ChatGPT, 10 Dec 2026): the public
+--      copy leaves out unlisted categories, unlisted products and products
+--      in unlisted categories, and removes hidden prices; a release with an
+--      unlisted product and a hidden price sends neither (by name, id or
+--      price); the fingerprint sent is of exactly that text; the site's
+--      public fingerprint (or a release's old full one) confirms it, and no
+--      other release's does.
 --   P. Permissions.
 \set QUIET on
 \set owner   '''11111111-1111-1111-1111-111111111111'''
@@ -54,8 +61,10 @@ drop schema vault cascade;
 select tcp_test.ok(not (tcp_private.dispatch_inputs(r, 'tcp-test-publish-1', 'publish', null) ? 'publisher'),
                    'D: the preview request has no publisher input')
   from public.catalogue_releases r where release_no = 1;
-select tcp_test.ok(encode(sha256(convert_to(tcp_private.dispatch_inputs(r, 'x', 'publish', null) ->> 'release_text', 'UTF8')), 'hex') = r.fingerprint,
-                   'D: the release text is exactly what the fingerprint was taken of')
+select tcp_test.ok(encode(sha256(convert_to(tcp_private.dispatch_inputs(r, 'x', 'publish', null) ->> 'release_text', 'UTF8')), 'hex')
+                     = tcp_private.dispatch_inputs(r, 'x', 'publish', null) ->> 'fingerprint'
+               and tcp_private.dispatch_inputs(r, 'x', 'publish', null) ->> 'fingerprint' = tcp_private.public_fingerprint(r),
+                   'D: the fingerprint sent is of exactly the text sent (the public copy)')
   from public.catalogue_releases r where release_no = 1;
 update tcp_private.site_publish_settings set target = 'live', repo = 'kandadeken/the-cement-people-website',
   workflow = 'publish-live.yml', site_url = 'https://thecementpeople.com', publisher = 'tcp-production-1';
@@ -129,10 +138,53 @@ select tcp_test.ok(not exists (select site_id, current_price from public.product
 select tcp_test.ok((select count(*) from public.price_changes) = :changes_before, 'C: no price change recorded');
 select tcp_test.ok((select count(*) from public.product_drafts) = 1, 'C: the draft is still waiting');
 
+-- ------------------------------------------------ X. only what the website shows
+-- The filter itself, on a hand-made catalogue.
+select tcp_private.public_catalogue('{"categories":[{"name":"Cement","listed":true},{"name":"Secret","listed":false}],
+  "products":[{"site_id":"a","name":"Shown","category":"Cement","price":10,"show_price":true,"listed":true},
+              {"site_id":"b","name":"Hidden price","category":"Cement","price":987,"show_price":false,"listed":true},
+              {"site_id":"c","name":"Unlisted","category":"Cement","price":555,"show_price":true,"listed":false},
+              {"site_id":"d","name":"In a secret category","category":"Secret","price":444,"show_price":true,"listed":true}]}')::text as pub \gset
+select tcp_test.ok(:'pub' like '%"Shown"%' and :'pub' like '%"price": 10%', 'X: a listed product with its price on show is sent whole');
+select tcp_test.ok(:'pub' like '%"Hidden price"%' and :'pub' not like '%987%', 'X: a hidden price is removed (the product stays, its price does not)');
+select tcp_test.ok(:'pub' not like '%Unlisted%' and :'pub' not like '%555%', 'X: an unlisted product is left out entirely');
+select tcp_test.ok(:'pub' not like '%Secret%' and :'pub' not like '%444%' and :'pub' not like '%secret category%',
+                   'X: an unlisted category and its products are left out entirely');
+-- The real path: a release with an unlisted product and a hidden price.
+set request.jwt.claim.sub = :owner;
+set role authenticated;
+select public.draft_product_change((select id from public.products where site_id = 'c1'), 'listed', 'false', 'Test: unlist', gen_random_uuid()) \gset
+select public.draft_product_change((select id from public.products where site_id = 'c2'), 'show_price', 'false', 'Test: hide', gen_random_uuid()) \gset
+select public.draft_product_change((select id from public.products where site_id = 'c2'), 'price', '104.37', 'Test: hide', gen_random_uuid()) \gset
+select (public.publish_release('Test: private bits', gen_random_uuid())) ->> 'release_no' as r5 \gset
+reset role;
+select tcp_private.dispatch_inputs(r, 'tcp-test-publish-0', 'publish', null)::text as sent, r.catalogue::text as full_cat,
+       tcp_private.public_fingerprint(r) as pfp5, r.fingerprint as ffp5
+  from public.catalogue_releases r where r.release_no = :r5 \gset
+select tcp_test.ok(:'full_cat' like '%Supacem 32.5R%' and :'full_cat' like '%104.37%', 'X: (the full release does hold both)');
+select tcp_test.ok(:'sent' not like '%Supacem 32.5R%' and :'sent' not like '%"c1"%', 'X: the unlisted product is not sent, by name or id');
+select tcp_test.ok(:'sent' not like '%104.37%', 'X: the hidden price is not sent');
+select tcp_test.ok(:'sent' like '%Supacem 42.5R%' and :'sent' like '%Dzata 42.5R%', 'X: everything the site shows is sent');
+select tcp_test.ok(:'pfp5' <> :'ffp5', 'X: the public fingerprint differs from the full one');
+-- Confirming: the site's public fingerprint confirms; another release's does not.
+select tcp_test.ok(tcp_private.site_shows(:'pfp5', r) and tcp_private.site_shows(:'ffp5', r), 'X: the public (or old full) fingerprint means the site shows it')
+  from public.catalogue_releases r where r.release_no = :r5;
+select tcp_test.ok(not tcp_private.site_shows(:'pfp5', r) and not tcp_private.site_shows(null, r),
+                   'X: no other release, and no answer, counts')
+  from public.catalogue_releases r where r.release_no = 1;
+select (tcp_private.begin_site_publish()).id as q5 \gset
+select tcp_test.ok(tcp_private.observe_site_publish(:q5, jsonb_build_object('served', :'pfp5', 'served_asked_at', now())) = 'live',
+                   'X: a release is confirmed by the public fingerprint on the site');
+select tcp_test.ok((select current_price from public.products where site_id = 'c2') = 104.37
+               and not (select listed from public.products where site_id = 'c1'),
+                   'X: ... and its private changes go live in the database');
+
 -- ------------------------------------------------ P. permissions
 set request.jwt.claim.sub = :owner;
 set role authenticated;
 select tcp_test.fails($$select tcp_private.dispatch_inputs(r, 'x', 'publish', null) from public.catalogue_releases r limit 1$$, 'permission denied');
+select tcp_test.fails($$select tcp_private.public_release_text(r) from public.catalogue_releases r limit 1$$, 'permission denied');
+select tcp_test.fails($$select tcp_private.site_shows('x', r) from public.catalogue_releases r limit 1$$, 'permission denied');
 reset role;
 select tcp_test.ok(not has_function_privilege('anon', 'public.publish_current_release(text, uuid)', 'execute'),
                    'P: the public cannot publish the current release');

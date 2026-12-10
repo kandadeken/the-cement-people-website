@@ -107,6 +107,169 @@ begin
 end;
 $$;
 
+-- The deciding step of 20261207190000 (full fingerprints only).
+create or replace function tcp_private.observe_site_publish(
+  p_request_id bigint,
+  p_seen       jsonb,
+  p_now        timestamptz default now()
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  r        public.site_publish_requests;
+  rel      public.catalogue_releases;
+  live_fp  text;
+  s        tcp_private.site_publish_settings;
+  p_served text := p_seen ->> 'served';
+  failed_run boolean;
+begin
+  select * into r from public.site_publish_requests where id = p_request_id for update;
+  if r.status not in ('building', 'unresolved') then
+    return r.status;
+  end if;
+  select * into rel from public.catalogue_releases where id = r.release_id;
+  select cr.fingerprint into live_fp
+    from public.site_live l join public.catalogue_releases cr on cr.id = l.release_id;
+  select * into s from tcp_private.site_publish_settings where id = 1;
+
+  -- Record what was seen (keeping earlier values where nothing new came).
+  update public.site_publish_requests
+     set dispatch_result = coalesce(p_seen ->> 'dispatch', dispatch_result),
+         github_run_id = coalesce((p_seen ->> 'run_id')::bigint, github_run_id),
+         github_run_url = coalesce(p_seen ->> 'run_url', github_run_url),
+         github_result = coalesce(p_seen ->> 'run', github_result),
+         github_run_done_at = coalesce((p_seen ->> 'run_done_at')::timestamptz, github_run_done_at),
+         served_fingerprint = coalesce(p_served, served_fingerprint),
+         served_asked_at = case when p_served is not null then (p_seen ->> 'served_asked_at')::timestamptz else served_asked_at end,
+         served_checked_at = case when p_served is not null then p_now else served_checked_at end,
+         restore_dispatch_result = case when restore_requested_at is null then restore_dispatch_result
+                                        else coalesce(p_seen ->> 'restore_dispatch', restore_dispatch_result) end,
+         restore_run_id = case when restore_requested_at is null then restore_run_id
+                               else coalesce((p_seen ->> 'restore_run_id')::bigint, restore_run_id) end,
+         restore_run_url = case when restore_requested_at is null then restore_run_url
+                                else coalesce(p_seen ->> 'restore_run_url', restore_run_url) end,
+         restore_result = case when restore_requested_at is null then restore_result
+                               else coalesce(p_seen ->> 'restore_run', restore_result) end,
+         restore_done_at = case when restore_requested_at is null then restore_done_at
+                                else coalesce((p_seen ->> 'restore_done_at')::timestamptz, restore_done_at) end
+   where id = r.id
+  returning * into r;
+  failed_run := r.github_result in ('failure', 'cancelled', 'timed_out', 'startup_failure');
+
+  -- A restore in progress decides everything: its own run, then a site read
+  -- asked after that run finished. Nothing is confirmed or failed before.
+  if r.restore_requested_at is not null then
+    if r.restore_dispatch_result = 'rejected' then
+      update public.site_publish_requests
+         set restore_requested_at = null,
+             check_note = 'GitHub refused the restore; nothing changed. Publishing is still paused; the owner can try again.'
+       where id = r.id;
+      return 'unresolved';
+    end if;
+    if r.restore_done_at is null then
+      if r.restore_run_id is null and r.restore_requested_at < p_now - s.confirm_within then
+        update public.site_publish_requests
+           set restore_requested_at = null,
+               check_note = 'The restore did not start within ' || to_char(s.confirm_within, 'FMMI')
+                            || ' minutes. Publishing is still paused; the owner can try again.'
+         where id = r.id;
+      end if;
+      return 'unresolved';
+    end if;
+    if r.served_asked_at is null or r.served_asked_at <= r.restore_done_at then
+      update public.site_publish_requests
+         set check_note = 'The restore run finished (' || r.restore_result || '); checking what the site shows now'
+       where id = r.id;
+      return 'unresolved';
+    end if;
+    if r.served_fingerprint = live_fp then
+      update public.site_publish_requests
+         set status = 'failed', finished_at = p_now,
+             check_note = 'Not confirmed; the previous release was restored and the site shows it again'
+       where id = r.id;
+      return 'failed';
+    end if;
+    if r.served_fingerprint = rel.fingerprint and r.restore_result <> 'success' then
+      -- The restore did not run, and the site shows release N after it: N is
+      -- what customers see, so it is confirmed.
+      perform tcp_private.confirm_site_publish(r.id);
+      return 'live';
+    end if;
+    update public.site_publish_requests
+       set restore_requested_at = null,
+           check_note = 'The restore run ended (' || r.restore_result || ') but the site does not show the previous release. '
+                        || 'Publishing is still paused; the owner can try again.'
+     where id = r.id;
+    return 'unresolved';
+  end if;
+
+  -- The site shows release N: confirm (from building or unresolved).
+  if p_served = rel.fingerprint then
+    perform tcp_private.confirm_site_publish(r.id);
+    return 'live';
+  end if;
+
+  -- GitHub clearly refused the start: nothing was built.
+  if r.status = 'building' and r.dispatch_result = 'rejected' then
+    update public.site_publish_requests
+       set status = 'failed', finished_at = p_now, check_note = 'GitHub refused to start the build; nothing was published'
+     where id = r.id;
+    return 'failed';
+  end if;
+
+  -- GitHub's answer to the start was unclear: it may have started. Paused
+  -- until the run or the site is checked.
+  if r.status = 'building' and r.dispatch_result = 'uncertain' then
+    update public.site_publish_requests
+       set status = 'unresolved',
+           check_note = 'GitHub''s answer to the start was unclear; publishing is paused until the build or the site is checked'
+     where id = r.id
+    returning * into r;
+  end if;
+
+  -- The build failed and a site read asked after it finished still shows
+  -- the previous release.
+  if failed_run and r.served_fingerprint = live_fp
+     and r.github_run_done_at is not null and r.served_asked_at > r.github_run_done_at then
+    update public.site_publish_requests
+       set status = 'failed', finished_at = p_now,
+           check_note = 'The build stopped (' || r.github_result || '); the site still shows the previous release'
+     where id = r.id;
+    return 'failed';
+  end if;
+
+  -- Finished (or failed) but the site is not yet seen showing N or, after
+  -- the run, the previous release: unresolved, never failed on a guess.
+  if r.status = 'building' and (r.github_result = 'success' or failed_run) then
+    update public.site_publish_requests
+       set status = 'unresolved',
+           check_note = case when r.github_result = 'success'
+                             then 'Built and published; waiting to see release ' || rel.release_no || ' on the site'
+                             else 'The build stopped; checking what the site shows' end
+     where id = r.id
+    returning * into r;
+  end if;
+
+  -- Not confirmed in time: flag it and keep everything paused.
+  if r.flagged_at is null and r.started_at < p_now - s.confirm_within then
+    update public.site_publish_requests
+       set status = 'unresolved', flagged_at = p_now,
+           check_note = 'Not confirmed within ' || to_char(s.confirm_within, 'FMMI') || ' minutes: the site may show release '
+                        || rel.release_no || ' while live prices are still the previous release''s. Publishing is paused.'
+     where id = r.id
+    returning * into r;
+  end if;
+  return r.status;
+end;
+$$;
+
+drop function tcp_private.site_shows(text, public.catalogue_releases);
+drop function tcp_private.public_fingerprint(public.catalogue_releases);
+drop function tcp_private.public_release_text(public.catalogue_releases);
+drop function tcp_private.public_catalogue(jsonb);
 drop function tcp_private.dispatch_inputs(public.catalogue_releases, text, text, text);
 
 alter table tcp_private.site_publish_settings

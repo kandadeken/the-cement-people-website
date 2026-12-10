@@ -269,6 +269,15 @@ What keeps it off until then (all three are needed to publish live):
 - every database's setting row names the preview;
 - the repository variable `TCP_LIVE_PUBLISHING` is not `"true"`.
 
+What leaves the database (ChatGPT's review, 10 Dec 2026): the website
+repositories are public and GitHub prints a run's inputs in its public log, so
+a build request (preview or live) carries only a public copy of the release:
+listed categories, listed products in them, and a price only when it is on
+show. Its fingerprint is taken of that copy (`tcp_private.public_fingerprint`),
+and that is what `release.json` shows and the database confirms. Releases sent
+before this change carried the full catalogue; tcp-test's had nothing private
+(all 19 products listed, every price on show).
+
 What keeps old prices off the live site once it is on:
 - each live deploy records what it deployed on the branch `live-release`
   (the three data files and `release.json`; only public things);
