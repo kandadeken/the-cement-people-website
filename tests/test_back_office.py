@@ -3738,11 +3738,22 @@ def test_k01_catalogue_lists_every_product(browser):
     assert not errors
 
 
+def _live(site_id, up=0):
+    """A product's live price plus `up`, as the Back Office shows it, e.g. GH₵80.00.
+    Taken from the reference price list, so a price change needs no edit here."""
+    return f"GH₵{BY_SITE[site_id]['current_price'] + up:,.2f}"
+
+
+def _raised(site_id, up):
+    """The same, as typed into the price box, e.g. 83."""
+    return f"{BY_SITE[site_id]['current_price'] + up:g}"
+
+
 def test_k02_price_draft_needs_a_reason_and_changes_nothing_live(browser):
     page, errors = _cat(browser)
     _cat_loaded(page)
     pid = _open_prod(page, "c1")
-    page.fill("#pPrice", "78")
+    page.fill("#pPrice", _raised("c1", 3))
     assert page.is_visible("#pWhyBox")
     page.click("#pSave")
     assert "Say why the price is changing" in page.text_content("#pErr")
@@ -3750,19 +3761,19 @@ def test_k02_price_draft_needs_a_reason_and_changes_nothing_live(browser):
     page.click("#pSave")
     page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft (1 change)')")
     row = page.text_content(f'[data-pid="{pid}"]')
-    assert "GH₵75.00" in row and "GH₵78.00" in row and "Draft" in row
+    assert _live("c1") in row and _live("c1", 3) in row and "Draft" in row
     assert "1 change saved as drafts" in page.text_content("#catInfo")
     assert page.is_visible("#catToWeb")
     hist = page.text_content("#pHist")
-    assert "Price: GH₵75.00 → GH₵78.00" in hist and "Supplier increase" in hist and "not in a release" in hist
+    assert f"Price: {_live('c1')} → {_live('c1', 3)}" in hist and "Supplier increase" in hist and "not in a release" in hist
     # Invoices still use the live price: the invoice form's product list.
-    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == 75
+    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == BY_SITE["c1"]["current_price"]
     page.evaluate("location.hash = '#/new'")
     page.wait_for_selector("#start:not([hidden])")
     page.click("#blankBtn")
     page.wait_for_selector("#form:not([hidden])")
     opts = page.eval_on_selector_all("#addSel option", "els => els.map(e => e.textContent)")
-    assert any("Supacem 32.5R" in o and "75.00" in o for o in opts), opts
+    assert any("Supacem 32.5R" in o and _live("c1").removeprefix("GH₵") in o for o in opts), opts
     # Home tells the owner something waits.
     page.evaluate("location.hash = '#/'")
     page.wait_for_function("document.querySelector('#hWebRows').textContent.includes('1 catalogue change not yet published')")
@@ -3773,21 +3784,22 @@ def test_k03_history_publish_waits_and_nothing_goes_live(browser):
     page, errors = _cat(browser)
     _cat_loaded(page)
     pid = _open_prod(page, "c1")
-    for price, why in [("78", "Supplier increase"), ("80", "Supplier revised"), ("82", "Transport cost")]:
-        page.fill("#pPrice", price); page.fill("#pWhy", why); page.click("#pSave")
-        page.wait_for_function(f"document.querySelector('#catRows').textContent.includes('GH₵{price}.00')")
+    for up, why in [(3, "Supplier increase"), (5, "Supplier revised"), (7, "Transport cost")]:
+        page.fill("#pPrice", _raised("c1", up)); page.fill("#pWhy", why); page.click("#pSave")
+        page.wait_for_function(f"document.querySelector('#catRows').textContent.includes('{_live('c1', up)}')")
     # Another field: availability, with no reason needed.
     page.select_option("#pAvail", "on_request"); page.click("#pSave")
     page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
     hist = page.text_content("#pHist")
-    for h in ["GH₵75.00 → GH₵78.00", "GH₵78.00 → GH₵80.00", "GH₵80.00 → GH₵82.00", "Availability: Available → On request"]:
+    for h in [f"{_live('c1')} → {_live('c1', 3)}", f"{_live('c1', 3)} → {_live('c1', 5)}",
+              f"{_live('c1', 5)} → {_live('c1', 7)}", "Availability: Available → On request"]:
         assert h in hist, h
     # Website: the changes waiting are the database's own list.
     page.click("#catToWeb")
     page.wait_for_selector("#webV:not([hidden])")
     page.wait_for_selector("#wPubBox:not([hidden])")
     ch = page.text_content("#wChanges")
-    assert "Supacem 32.5R · Price" in ch and "GH₵75.00 → GH₵82.00" in ch and "On request" in ch
+    assert "Supacem 32.5R · Price" in ch and f"{_live('c1')} → {_live('c1', 7)}" in ch and "On request" in ch
     assert "shows release 1" in page.text_content("#wLive")
     assert "not connected yet" in page.text_content("#webV")
     page.click("#wPublish")
@@ -3799,7 +3811,7 @@ def test_k03_history_publish_waits_and_nothing_goes_live(browser):
     rels = page.text_content("#wRels")
     assert "Release 2" in rels and "Waiting" in rels and "On the website" in rels
     # Nothing live changed: the stand-in's live price, and release 1 still live.
-    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == 75
+    assert page.evaluate(f"__db.products.find(p => p.id === {pid}).current_price") == BY_SITE["c1"]["current_price"]
     assert page.evaluate("__db.cat.live") == 1
     # The edit in effect at Publish is in release 2; the earlier ones not.
     page.evaluate("location.hash = '#/catalogue'"); _cat_loaded(page); _open_prod(page, "c1")
@@ -3811,7 +3823,7 @@ def test_k03_history_publish_waits_and_nothing_goes_live(browser):
 def test_k04_second_publish_replaces_and_bring_back(browser):
     page, errors = _cat(browser)
     _cat_loaded(page)
-    for site_id, price in [("c2", "105"), ("c3", "115")]:  # c2 is GH₵100 live since 29 Nov 2026
+    for site_id, price in [("c2", _raised("c2", 5)), ("c3", _raised("c3", 5))]:
         _open_prod(page, site_id)
         page.fill("#pPrice", price); page.fill("#pWhy", "Supplier"); page.click("#pSave")
         page.wait_for_function("document.querySelector('#pMsg').textContent.startsWith('Saved as a draft')")
@@ -3847,7 +3859,7 @@ def test_k05_several_prices_at_once(browser):
     page.check('[data-bcat="Cement"]')
     page.fill("#bAmt", "5")
     prev = page.text_content("#bulkShow")
-    assert "GH₵75.00 → GH₵80.00" in prev and "GH₵120.00 → GH₵125.00" in prev
+    assert f"{_live('c1')} → {_live('c1', 5)}" in prev and f"{_live('c4')} → {_live('c4', 5)}" in prev
     page.click("#bulkSave")
     assert "Say why" in page.text_content("#bulkErr")
     page.fill("#bWhy", "Supplier increase")
