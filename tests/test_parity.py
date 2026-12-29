@@ -25,7 +25,7 @@ import urllib.request
 
 import pytest
 
-from conftest import IDS, ROOT, SITE_URL, open_site, wait_bar, wait_slide
+from conftest import BY_ID, IDS, ROOT, SITE_URL, money, open_site, wait_bar, wait_slide
 
 SECTIONS = json.loads((ROOT / "tests" / "baseline" / "page-sections.json").read_text(encoding="utf-8"))
 
@@ -45,13 +45,14 @@ def test_t01_phone_estimate_bar_shows_total_and_opens_estimate(browser):
     page, errors = open_site(browser, mobile=True)
     bar = page.locator("#bar")
     assert not bar.is_visible(), "the estimate bar should be hidden while the estimate is empty"
-    page.click('#list [data-inc="c1"]')  # Supacem 32.5R, GH₵75.00
+    page.click('#list [data-inc="c1"]')  # Supacem 32.5R
     assert bar.is_visible(), "the estimate bar should appear once something is added"
     # The Astro site's bar (17 Nov 2026): "1 item in your estimate" over the total.
     astro = _is_astro(page)
-    assert page.inner_text("#barTxt") == ("1 item in your estimate\nGH₵75.00" if astro else "Estimate: GH₵75.00 (1 item)")
+    one, two = money(BY_ID["c1"]["price"]), money(BY_ID["c1"]["price"] * 2)  # from the reference price list
+    assert page.inner_text("#barTxt") == (f"1 item in your estimate\n{one}" if astro else f"Estimate: {one} (1 item)")
     page.click('#list [data-inc="c1"]')
-    assert page.inner_text("#barTxt") == ("1 item in your estimate\nGH₵150.00" if astro else "Estimate: GH₵150.00 (1 item)")
+    assert page.inner_text("#barTxt") == (f"1 item in your estimate\n{two}" if astro else f"Estimate: {two} (1 item)")
     # The bar stays at the bottom of the screen while scrolling through the
     # price list. (Catalogue phase: it now steps aside once the estimate
     # panel itself is on screen, so this scrolls a short way only.)

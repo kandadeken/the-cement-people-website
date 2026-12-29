@@ -4,7 +4,7 @@
     "category": "Cement",
     "name": "Supacem 32.5R",
     "unit": "50 kg bag",
-    "price": 75,
+    "price": 80,
     "image": "/images/products/supacem-32-5.webp",
     "imageAlt": "Supacem Supa Fast 32.5R bag, green and kraft brown"
   },
@@ -13,7 +13,7 @@
     "category": "Cement",
     "name": "Supacem 42.5R",
     "unit": "50 kg bag",
-    "price": 100,
+    "price": 105,
     "image": "/images/products/supacem-42-5.webp",
     "imageAlt": "Supacem Supa Power 42.5R bag, kraft brown with black panel"
   },
@@ -31,7 +31,7 @@
     "category": "Cement",
     "name": "Ghacem Waterproof 42.5N",
     "unit": "50 kg bag",
-    "price": 120,
+    "price": 124,
     "image": "/images/products/ghacem-waterproof-42-5.webp",
     "imageAlt": "Ghacem Super Strong Waterproof 42.5N bag, black and yellow panel with blue waves"
   },
